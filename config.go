@@ -20,7 +20,7 @@ type Config struct {
 	Height       int
 	FPS          int
 	IntroMs      int64
-	OutroMs      int64
+	VideoEncoder string
 	MVSource     string
 	LyricSource  string
 	SearchSource string
@@ -47,7 +47,7 @@ func LoadConfig() Config {
 		Height:       envInt("OWK_HEIGHT", 720),
 		FPS:          envInt("OWK_FPS", 30),
 		IntroMs:      int64(envFloat("OWK_INTRO_SEC", 2.0) * 1000),
-		OutroMs:      int64(envFloat("OWK_OUTRO_SEC", 2.0) * 1000),
+		VideoEncoder: envOr("OWK_VIDEO_ENCODER", "auto"),
 		MVSource:     mvSource,
 		LyricSource:  envOr("OWK_LYRIC_SOURCE", "netease"),
 		SearchSource: searchSource,
@@ -159,6 +159,6 @@ func (c Config) Dirs() (mvDir, finalDir, assetsDir, tmpDir string) {
 }
 
 func (c Config) String() string {
-	return fmt.Sprintf("addr=%s public=%s data=%s media=%dx%d@%d intro=%dms outro=%dms mvSource=%s lyricSource=%s searchSource=%s",
-		c.Addr, c.PublicURL, c.DataDir, c.Width, c.Height, c.FPS, c.IntroMs, c.OutroMs, c.MVSource, c.LyricSource, c.SearchSource)
+	return fmt.Sprintf("addr=%s public=%s data=%s media=%dx%d@%d intro=%dms mvSource=%s lyricSource=%s searchSource=%s",
+		c.Addr, c.PublicURL, c.DataDir, c.Width, c.Height, c.FPS, c.IntroMs, c.MVSource, c.LyricSource, c.SearchSource)
 }

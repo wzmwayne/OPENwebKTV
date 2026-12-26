@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -11,9 +12,9 @@ import (
 )
 
 // runFFmpegCmdProgress 运行 ffmpeg 并通过 -progress 解析输出进度（0-100）。
-func runFFmpegCmdProgress(cfg Config, dir string, totalMs int64, onProgress func(int), args ...string) error {
+func runFFmpegCmdProgress(jobCtx context.Context, cfg Config, dir string, totalMs int64, onProgress func(int), args ...string) error {
 	cmdArgs := append([]string{"-progress", "pipe:1", "-nostats"}, args...)
-	cmd := exec.Command(cfg.FFmpeg, cmdArgs...)
+	cmd := exec.CommandContext(jobCtx, cfg.FFmpeg, cmdArgs...)
 	cmd.Dir = dir
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -66,12 +67,35 @@ func runFFmpegCmdProgress(cfg Config, dir string, totalMs int64, onProgress func
 		}
 	}
 	waitErr := cmd.Wait()
+	if jobCtx.Err() != nil {
+		return jobCtx.Err()
+	}
 	if waitErr != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 2000 {
 			msg = msg[len(msg)-2000:]
 		}
 		return fmt.Errorf("ffmpeg: %w: %s", waitErr, msg)
+	}
+	return nil
+}
+
+// runFFmpegCmdContext 运行 ffmpeg 并支持取消（用于片头生成等短任务）。
+func runFFmpegCmdContext(jobCtx context.Context, cfg Config, dir string, args ...string) error {
+	cmd := exec.CommandContext(jobCtx, cfg.FFmpeg, args...)
+	cmd.Dir = dir
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	if err := cmd.Run(); err != nil {
+		if jobCtx.Err() != nil {
+			return jobCtx.Err()
+		}
+		msg := strings.TrimSpace(buf.String())
+		if len(msg) > 2000 {
+			msg = msg[len(msg)-2000:]
+		}
+		return fmt.Errorf("ffmpeg: %w: %s", err, msg)
 	}
 	return nil
 }

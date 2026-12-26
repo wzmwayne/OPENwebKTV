@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,7 +32,7 @@ type RawState struct {
 	Rev      string
 }
 
-// ComposeContext 是合成片头/片尾所需的播放列表上下文（由 Core 按歌曲在列表中的位置计算）。
+// ComposeContext 是生成独立片头所需的播放列表上下文（由 Core 按歌曲在列表中的位置计算）。
 type ComposeContext struct {
 	Key  string   // 上下文签名（用于缓存失效）
 	List []string // 列表前 5 首（从当前歌曲开始）标题
@@ -63,6 +64,41 @@ type finalSidecar struct {
 	MVMs       int64  `json:"mvMs"`
 }
 
+type CompState struct {
+	SongID string
+	Key    string
+	Path   string
+	DurMs  int64
+	MVMs   int64
+	Rev    string
+}
+
+type compSidecar struct {
+	SongID string `json:"songId"`
+	Key    string `json:"key"`
+	DurMs  int64  `json:"durMs"`
+	MVMs   int64  `json:"mvMs"`
+}
+
+type IntroState struct {
+	SongID string
+	Key    string
+	Path   string
+	DurMs  int64
+	Rev    string
+}
+
+type introSidecar struct {
+	SongID string `json:"songId"`
+	Key    string `json:"key"`
+	DurMs  int64  `json:"durMs"`
+}
+
+type finalCancelEntry struct {
+	gen    int
+	cancel context.CancelFunc
+}
+
 type Media struct {
 	cfg    Config
 	cat    *Catalog
@@ -76,10 +112,17 @@ type Media struct {
 	rawGen          map[string]int
 	final           map[string]*FinalState
 	gen             map[string]int
+	comp            map[string]*CompState
+	intro           map[string]*IntroState
+	finalCancel     map[string]finalCancelEntry
 	sem             chan struct{}
+	encoderOnce     sync.Once
+	encoderKind     string
 
 	mvDir     string
 	finalDir  string
+	compDir   string
+	introDir  string
 	assetsDir string
 	tmpDir    string
 	qrPath    string
@@ -92,7 +135,9 @@ func NewMedia(cfg Config, cat *Catalog, notify func(string)) (*Media, error) {
 		}
 	}
 	mvDir, finalDir, assetsDir, tmpDir := cfg.Dirs()
-	for _, d := range []string{mvDir, finalDir, assetsDir, tmpDir} {
+	compDir := filepath.Join(filepath.Dir(finalDir), "comp")
+	introDir := filepath.Join(filepath.Dir(finalDir), "intro")
+	for _, d := range []string{mvDir, finalDir, assetsDir, tmpDir, compDir, introDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
 		}
@@ -108,9 +153,14 @@ func NewMedia(cfg Config, cat *Catalog, notify func(string)) (*Media, error) {
 		rawGen:          make(map[string]int),
 		final:           make(map[string]*FinalState),
 		gen:             make(map[string]int),
-		sem:             make(chan struct{}, 5),
+		comp:            make(map[string]*CompState),
+		intro:           make(map[string]*IntroState),
+		finalCancel:     make(map[string]finalCancelEntry),
+		sem:             make(chan struct{}, 1),
 		mvDir:           mvDir,
 		finalDir:        finalDir,
+		compDir:         compDir,
+		introDir:        introDir,
 		assetsDir:       assetsDir,
 		tmpDir:          tmpDir,
 		qrPath:          filepath.Join(assetsDir, "qr.png"),
@@ -149,6 +199,21 @@ func (m *Media) loadExisting() {
 			}
 			rev := revOf(rawPath)
 			m.raw[song.ID] = &RawState{SongID: song.ID, Status: "ready", Stage: "完成", Page: songPageNumber(song), Progress: 100, Path: rawPath, URL: "/media/mv/" + filepath.Base(rawPath) + "?v=" + rev, DurMs: dur, Rev: rev}
+		}
+		// 读取独立的合成层/片头层缓存
+		compPath := filepath.Join(m.compDir, song.ID+".mp4")
+		if st, err := os.Stat(compPath); err == nil && st.Mode().IsRegular() {
+			var cs compSidecar
+			if b, err := os.ReadFile(filepath.Join(m.compDir, song.ID+".json")); err == nil && json.Unmarshal(b, &cs) == nil && cs.Key != "" {
+				m.comp[song.ID] = &CompState{SongID: song.ID, Key: cs.Key, Path: compPath, DurMs: cs.DurMs, MVMs: cs.MVMs, Rev: revOf(compPath)}
+			}
+		}
+		introPath := filepath.Join(m.introDir, song.ID+".mp4")
+		if st, err := os.Stat(introPath); err == nil && st.Mode().IsRegular() {
+			var is introSidecar
+			if b, err := os.ReadFile(filepath.Join(m.introDir, song.ID+".json")); err == nil && json.Unmarshal(b, &is) == nil && is.Key != "" {
+				m.intro[song.ID] = &IntroState{SongID: song.ID, Key: is.Key, Path: introPath, DurMs: is.DurMs, Rev: revOf(introPath)}
+			}
 		}
 		finalPath := filepath.Join(m.finalDir, song.ID+".mp4")
 		sidePath := filepath.Join(m.finalDir, song.ID+".json")
@@ -219,7 +284,7 @@ func (m *Media) runFFmpeg(dir string, args ...string) error {
 	return runFFmpegCmd(m.cfg, dir, args...)
 }
 
-// EnsureRaw 异步生成/缓存演示 MV（原始 MV，不含歌词/二维码/片头片尾）。
+// EnsureRaw 异步生成/缓存原始 MV（不含歌词/二维码/片头）。
 func (m *Media) EnsureRaw(song *Song) {
 	if song == nil {
 		return
@@ -336,35 +401,78 @@ func (m *Media) FinalState(songID string) FinalState {
 	return FinalState{SongID: songID}
 }
 
-// EnsureFinal 确保最终成片（动态片头 + MV+歌词+二维码 + 动态片尾）按 trackID 与播放列表上下文生成。
+// EnsureFinal 确保最终成片（独立片头 + 已缓存/生成的歌词画面层）按 trackID 与播放列表上下文生成。
 func (m *Media) EnsureFinal(song *Song, trackID string, ctx ComposeContext) {
 	if song == nil || trackID == "" {
 		return
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if st := m.final[song.ID]; st != nil {
 		if st.TrackID == trackID && st.ContextKey == ctx.Key {
 			if st.Status == "ready" && st.ComposeKey == m.composeKey() && fileExists(st.Path) {
+				m.mu.Unlock()
 				return
 			}
 			if st.Status == "pending" || st.Status == "processing" {
+				m.mu.Unlock()
 				return
 			}
 		}
 	}
+	if ent, ok := m.finalCancel[song.ID]; ok {
+		ent.cancel()
+		delete(m.finalCancel, song.ID)
+	}
 	m.gen[song.ID]++
 	gen := m.gen[song.ID]
+	jobCtx, cancel := context.WithCancel(context.Background())
+	m.finalCancel[song.ID] = finalCancelEntry{gen: gen, cancel: cancel}
 	m.final[song.ID] = &FinalState{SongID: song.ID, TrackID: trackID, ContextKey: ctx.Key, Gen: gen, Status: "pending", Stage: "排队中", Progress: 0}
-	go m.runFinal(song, trackID, ctx, gen)
+	m.mu.Unlock()
+	go m.runFinal(song, trackID, ctx, gen, jobCtx)
 }
 
-// InvalidateFinal 使某个歌曲当前成片状态失效（刷新歌词后强制按新歌词重合成）。
+// InvalidateFinal 使某个歌曲当前成片状态失效并立即结束正在进行的合成进程。
 func (m *Media) InvalidateFinal(songID string) {
 	m.mu.Lock()
 	m.gen[songID]++
+	if ent, ok := m.finalCancel[songID]; ok {
+		ent.cancel()
+		delete(m.finalCancel, songID)
+	}
 	delete(m.final, songID)
 	m.mu.Unlock()
+}
+
+// CancelFinalIfComposing 在歌曲从播放列表被移除时取消其进行中的合成，并清理该歌曲的成片/中间产物。
+func (m *Media) CancelFinalIfComposing(songID string) {
+	m.mu.Lock()
+	st := m.final[songID]
+	ent, active := m.finalCancel[songID]
+	composing := active || (st != nil && (st.Status == "pending" || st.Status == "processing"))
+	if !composing {
+		m.mu.Unlock()
+		return
+	}
+	m.gen[songID]++
+	if active {
+		ent.cancel()
+		delete(m.finalCancel, songID)
+	}
+	delete(m.final, songID)
+	delete(m.comp, songID)
+	delete(m.intro, songID)
+	m.mu.Unlock()
+	for _, f := range []string{
+		filepath.Join(m.finalDir, songID+".mp4"),
+		filepath.Join(m.finalDir, songID+".json"),
+		filepath.Join(m.compDir, songID+".mp4"),
+		filepath.Join(m.compDir, songID+".json"),
+		filepath.Join(m.introDir, songID+".mp4"),
+		filepath.Join(m.introDir, songID+".json"),
+	} {
+		os.Remove(f)
+	}
 }
 
 func (m *Media) stageFinalProgress(songID string, gen int, stage string, pct int) bool {
@@ -417,10 +525,171 @@ func (m *Media) failFinal(songID string, gen int, err error) {
 	m.fire(songID)
 }
 
-func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int) {
-	m.sem <- struct{}{}
-	defer func() { <-m.sem }()
+func (m *Media) ensureEncoder() string {
+	m.encoderOnce.Do(func() {
+		m.encoderKind = detectVideoEncoder(m.cfg)
+		log.Printf("[owk] 视频编码器: %s", m.encoderKind)
+	})
+	return m.encoderKind
+}
 
+func (m *Media) videoEncodeArgs() []string {
+	return videoEncodeArgs(m.ensureEncoder(), m.cfg)
+}
+
+var errStaleJob = errors.New("stale final job")
+
+func (m *Media) getComp(songID, key string) *CompState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if cs := m.comp[songID]; cs != nil && cs.Key == key && fileExists(cs.Path) {
+		cp := *cs
+		return &cp
+	}
+	return nil
+}
+
+func (m *Media) getIntro(songID, key string) *IntroState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if is := m.intro[songID]; is != nil && is.Key == key && fileExists(is.Path) {
+		cp := *is
+		return &cp
+	}
+	return nil
+}
+
+func compCacheKey(m *Media, song *Song, trackID string, track *LyricTrack, raw RawState, encoder string) string {
+	trackJSON := "none"
+	if track != nil {
+		if b, err := json.Marshal(track); err == nil {
+			trackJSON = string(b)
+		}
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%s|%d", m.composeKey(), encoder, trackID, trackJSON, raw.Rev, songPageNumber(song))))
+	return fmt.Sprintf("%x", sum[:])
+}
+
+func introCacheKey(m *Media, title string, list []string, encoder string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%s|%s", m.composeKey(), encoder, m.cfg.IntroMs, title, strings.Join(list, "\x1f"))))
+	return fmt.Sprintf("%x", sum[:])
+}
+
+// ensureCompCache 复用/生成“MV+歌词+二维码”合成层；该层不依赖播放列表上下文。
+func (m *Media) ensureCompCache(jobCtx context.Context, song *Song, trackID string, track *LyricTrack, raw RawState, gen int) (string, int64, error) {
+	key := compCacheKey(m, song, trackID, track, raw, m.ensureEncoder())
+	if cs := m.getComp(song.ID, key); cs != nil {
+		return cs.Path, cs.DurMs, nil
+	}
+	hasLyrics := trackID != noLyricsTrackID && track != nil
+	if !m.stageFinalProgress(song.ID, gen, "生成歌词字幕", 25) {
+		return "", 0, errStaleJob
+	}
+	workDir, err := os.MkdirTemp(m.tmpDir, "comp-"+song.ID+"-")
+	if err != nil {
+		return "", 0, err
+	}
+	defer os.RemoveAll(workDir)
+	if hasLyrics {
+		ass := buildASS(track, 0, raw.DurMs, m.cfg.Width, m.cfg.Height, m.cfg.AssFont)
+		if err := os.WriteFile(filepath.Join(workDir, "lyrics.ass"), []byte(ass), 0o644); err != nil {
+			return "", 0, err
+		}
+	}
+	if !m.stageFinalProgress(song.ID, gen, "合成歌词与画面", 30) {
+		return "", 0, errStaleJob
+	}
+	tmpOut := filepath.Join(workDir, "comp.mp4")
+	if err := m.composeMV(jobCtx, raw, workDir, tmpOut, hasLyrics, func(p int) {
+		m.stageFinalProgress(song.ID, gen, "合成歌词与画面", 30+p*45/100)
+	}); err != nil {
+		return "", 0, err
+	}
+	if err := jobCtx.Err(); err != nil {
+		return "", 0, err
+	}
+	compPath := filepath.Join(m.compDir, song.ID+".mp4")
+	side := compSidecar{SongID: song.ID, Key: key, DurMs: raw.DurMs, MVMs: raw.DurMs}
+	m.mu.Lock()
+	if m.gen[song.ID] != gen {
+		m.mu.Unlock()
+		return "", 0, errStaleJob
+	}
+	if err := os.Rename(tmpOut, compPath); err != nil {
+		m.mu.Unlock()
+		return "", 0, err
+	}
+	if err := writeFileAtomic(filepath.Join(m.compDir, song.ID+".json"), mustJSON(side)); err != nil {
+		m.mu.Unlock()
+		return "", 0, err
+	}
+	m.comp[song.ID] = &CompState{SongID: song.ID, Key: key, Path: compPath, DurMs: raw.DurMs, MVMs: raw.DurMs, Rev: revOf(compPath)}
+	m.mu.Unlock()
+	return compPath, raw.DurMs, nil
+}
+
+// ensureIntroCache 复用/生成独立片头；片头只依赖歌名、播放列表前 5 首与编码参数。
+func (m *Media) ensureIntroCache(jobCtx context.Context, song *Song, ctx ComposeContext, gen int) (string, int64, error) {
+	if m.cfg.IntroMs <= 0 {
+		return "", 0, nil
+	}
+	key := introCacheKey(m, song.Title, ctx.List, m.ensureEncoder())
+	if is := m.getIntro(song.ID, key); is != nil {
+		return is.Path, is.DurMs, nil
+	}
+	if !m.stageFinalProgress(song.ID, gen, "生成片头", 78) {
+		return "", 0, errStaleJob
+	}
+	workDir, err := os.MkdirTemp(m.tmpDir, "intro-"+song.ID+"-")
+	if err != nil {
+		return "", 0, err
+	}
+	defer os.RemoveAll(workDir)
+	tmp := filepath.Join(workDir, "intro.mp4")
+	if err := genIntroCard(jobCtx, m.cfg, m.qrPath, workDir, tmp, m.cfg.IntroMs, song.Title, ctx.List, m.videoEncodeArgs()); err != nil {
+		return "", 0, err
+	}
+	if err := jobCtx.Err(); err != nil {
+		return "", 0, err
+	}
+	introPath := filepath.Join(m.introDir, song.ID+".mp4")
+	side := introSidecar{SongID: song.ID, Key: key, DurMs: m.cfg.IntroMs}
+	m.mu.Lock()
+	if m.gen[song.ID] != gen {
+		m.mu.Unlock()
+		return "", 0, errStaleJob
+	}
+	if err := os.Rename(tmp, introPath); err != nil {
+		m.mu.Unlock()
+		return "", 0, err
+	}
+	if err := writeFileAtomic(filepath.Join(m.introDir, song.ID+".json"), mustJSON(side)); err != nil {
+		m.mu.Unlock()
+		return "", 0, err
+	}
+	m.intro[song.ID] = &IntroState{SongID: song.ID, Key: key, Path: introPath, DurMs: m.cfg.IntroMs, Rev: revOf(introPath)}
+	m.mu.Unlock()
+	return introPath, m.cfg.IntroMs, nil
+}
+
+func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int, jobCtx context.Context) {
+	select {
+	case m.sem <- struct{}{}:
+	case <-jobCtx.Done():
+		return
+	}
+	defer func() { <-m.sem }()
+	if jobCtx.Err() != nil {
+		return
+	}
+	defer func() {
+		m.mu.Lock()
+		if ent, ok := m.finalCancel[song.ID]; ok && ent.gen == gen {
+			ent.cancel()
+			delete(m.finalCancel, song.ID)
+		}
+		m.mu.Unlock()
+	}()
 	if !m.stageFinalProgress(song.ID, gen, "准备素材", 0) {
 		return
 	}
@@ -428,17 +697,19 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 	raw := m.RawState(song.ID)
 	if raw.Status != "ready" {
 		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
 	waitRaw:
 		for {
 			select {
+			case <-jobCtx.Done():
+				return
 			case <-ch:
 				break waitRaw
 			case <-ticker.C:
-				rs := m.RawState(song.ID)
 				if !m.finalGenCurrent(song.ID, gen) {
-					ticker.Stop()
 					return
 				}
+				rs := m.RawState(song.ID)
 				stage := "准备原始 MV"
 				if rs.Stage != "" {
 					stage = rs.Stage
@@ -446,11 +717,13 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 				if rs.Status == "ready" {
 					stage = "原始 MV 就绪"
 				}
-				m.stageFinalProgress(song.ID, gen, stage, rs.Progress*30/100)
+				m.stageFinalProgress(song.ID, gen, stage, rs.Progress*25/100)
 			}
 		}
-		ticker.Stop()
 		raw = m.RawState(song.ID)
+	}
+	if jobCtx.Err() != nil {
+		return
 	}
 	if raw.Status != "ready" {
 		m.failFinal(song.ID, gen, fmt.Errorf("MV 生成失败: %s", raw.Error))
@@ -464,7 +737,23 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 			return
 		}
 	}
-	if !m.stageFinalProgress(song.ID, gen, "生成歌词字幕", 32) {
+	compPath, compDur, err := m.ensureCompCache(jobCtx, song, trackID, track, raw, gen)
+	if err != nil {
+		if errors.Is(err, errStaleJob) || jobCtx.Err() != nil {
+			return
+		}
+		m.failFinal(song.ID, gen, err)
+		return
+	}
+	introPath, introDur, err := m.ensureIntroCache(jobCtx, song, ctx, gen)
+	if err != nil {
+		if errors.Is(err, errStaleJob) || jobCtx.Err() != nil {
+			return
+		}
+		m.failFinal(song.ID, gen, err)
+		return
+	}
+	if !m.stageFinalProgress(song.ID, gen, "拼接片头", 88) {
 		return
 	}
 	workDir, err := os.MkdirTemp(m.tmpDir, "final-"+song.ID+"-")
@@ -473,53 +762,14 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 		return
 	}
 	defer os.RemoveAll(workDir)
-	// 歌词烧录在 MV 片段上（片头由 concat 拼在前面），所以时间轴只有 track.OffsetMs，不加片头时长。
-	ass := buildASS(track, 0, raw.DurMs, m.cfg.Width, m.cfg.Height, m.cfg.AssFont)
-	if err := os.WriteFile(filepath.Join(workDir, "lyrics.ass"), []byte(ass), 0o644); err != nil {
-		m.failFinal(song.ID, gen, err)
-		return
-	}
-	if !m.stageFinalProgress(song.ID, gen, "合成歌词与画面", 35) {
-		return
-	}
-	compPath := filepath.Join(workDir, "comp_mv.mp4")
-	if err := m.composeMV(raw, workDir, compPath, func(p int) {
-		m.stageFinalProgress(song.ID, gen, "合成歌词与画面", 35+p*43/100)
-	}); err != nil {
-		m.failFinal(song.ID, gen, err)
-		return
-	}
-	if !m.stageFinalProgress(song.ID, gen, "生成片头片尾", 80) {
-		return
-	}
-	introPath := filepath.Join(workDir, "intro.mp4")
-	outroPath := filepath.Join(workDir, "outro.mp4")
-	if err := genIntroOutroCard(m.cfg, m.qrPath, workDir, introPath, m.cfg.IntroMs, "当前播放", song.Title, ctx.List); err != nil {
-		m.failFinal(song.ID, gen, err)
-		return
-	}
-	if !m.stageFinalProgress(song.ID, gen, "生成片头片尾", 84) {
-		return
-	}
-	nextTitle := ctx.Next
-	if nextTitle == "" {
-		nextTitle = "无下一首"
-	}
-	if err := genIntroOutroCard(m.cfg, m.qrPath, workDir, outroPath, m.cfg.OutroMs, "即将播放", nextTitle, ctx.List); err != nil {
-		m.failFinal(song.ID, gen, err)
-		return
-	}
-	if !m.stageFinalProgress(song.ID, gen, "生成片头片尾", 88) {
-		return
-	}
-	totalDur := m.cfg.IntroMs + raw.DurMs + m.cfg.OutroMs
-	if !m.stageFinalProgress(song.ID, gen, "拼接片头片尾", 90) {
-		return
-	}
 	outTmp := filepath.Join(workDir, "final.mp4")
-	if err := m.concatFinal(workDir, introPath, compPath, outroPath, outTmp, totalDur, func(p int) {
-		m.stageFinalProgress(song.ID, gen, "拼接片头片尾", 90+p*9/100)
+	totalDur := introDur + compDur
+	if err := m.concatFinal(jobCtx, workDir, introPath, compPath, outTmp, totalDur, func(p int) {
+		m.stageFinalProgress(song.ID, gen, "拼接片头", 88+p*10/100)
 	}); err != nil {
+		if errors.Is(err, errStaleJob) || jobCtx.Err() != nil {
+			return
+		}
 		m.failFinal(song.ID, gen, err)
 		return
 	}
@@ -528,7 +778,9 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 		m.failFinal(song.ID, gen, fmt.Errorf("成片时长探测失败: %v", err))
 		return
 	}
-
+	if jobCtx.Err() != nil {
+		return
+	}
 	m.mu.Lock()
 	if m.gen[song.ID] != gen {
 		m.mu.Unlock()
@@ -541,8 +793,7 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 		return
 	}
 	side := finalSidecar{SongID: song.ID, TrackID: trackID, ComposeKey: m.composeKey(), ContextKey: ctx.Key, DurMs: dur, MVMs: raw.DurMs}
-	sidecarPath := filepath.Join(m.finalDir, song.ID+".json")
-	if err := writeFileAtomic(sidecarPath, mustJSON(side)); err != nil {
+	if err := writeFileAtomic(filepath.Join(m.finalDir, song.ID+".json"), mustJSON(side)); err != nil {
 		m.mu.Unlock()
 		m.failFinal(song.ID, gen, err)
 		return
@@ -582,7 +833,7 @@ func (m *Media) buildRawMV(song *Song, progress func(MVProgress)) error {
 	return os.Rename(outTmp, filepath.Join(m.mvDir, rawMVFileName(song)))
 }
 
-func (m *Media) composeMV(raw RawState, workDir, outPath string, onProgress func(int)) error {
+func (m *Media) composeMV(jobCtx context.Context, raw RawState, workDir, outPath string, hasLyrics bool, onProgress func(int)) error {
 	hasAudio := m.probeHasAudio(raw.Path)
 	durSec := fmt.Sprintf("%.3f", float64(raw.DurMs)/1000)
 	qrSize := m.cfg.Height / 4
@@ -594,10 +845,15 @@ func (m *Media) composeMV(raw RawState, workDir, outPath string, onProgress func
 		pad = 12
 	}
 	filter := fmt.Sprintf(
-		"[0:v]scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=%d[base];[base]ass=lyrics.ass[ly];[1:v]format=rgba,scale=%d:%d,colorchannelmixer=aa=%s[q];[ly][q]overlay=W-w-%d:%d,format=yuv420p[v]",
+		"[0:v]scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=%d[base];[1:v]format=rgba,scale=%d:%d,colorchannelmixer=aa=%s[q]",
 		m.cfg.Width, m.cfg.Height, m.cfg.Width, m.cfg.Height, m.cfg.FPS,
-		qrSize, qrSize, qrOverlayAlpha, pad, pad,
+		qrSize, qrSize, qrOverlayAlpha,
 	)
+	if hasLyrics {
+		filter += ";[base]ass=lyrics.ass[ly];[ly][q]overlay=W-w-" + strconv.Itoa(pad) + ":" + strconv.Itoa(pad) + ",format=yuv420p[v]"
+	} else {
+		filter += ";[base][q]overlay=W-w-" + strconv.Itoa(pad) + ":" + strconv.Itoa(pad) + ",format=yuv420p[v]"
+	}
 	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-i", raw.Path, "-i", m.qrPath}
 	if !hasAudio {
 		args = append(args, "-f", "lavfi", "-t", durSec, "-i", "anullsrc=r=48000:cl=stereo")
@@ -608,20 +864,20 @@ func (m *Media) composeMV(raw RawState, workDir, outPath string, onProgress func
 	} else {
 		args = append(args, "-map", "2:a:0")
 	}
+	args = append(args, m.videoEncodeArgs()...)
 	args = append(args,
-		"-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
-		"-r", strconv.Itoa(m.cfg.FPS), "-g", "60", "-keyint_min", "30", "-sc_threshold", "0",
 		"-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-		"-t", durSec, "-movflags", "+faststart", outPath,
+		"-t", durSec, outPath,
 	)
-	return runFFmpegCmdProgress(m.cfg, workDir, raw.DurMs, onProgress, args...)
+	return runFFmpegCmdProgress(jobCtx, m.cfg, workDir, raw.DurMs, onProgress, args...)
 }
 
-func (m *Media) concatFinal(workDir, introPath, compPath, outroPath, outPath string, totalMs int64, onProgress func(int)) error {
+func (m *Media) concatFinal(jobCtx context.Context, workDir, introPath, compPath, outPath string, totalMs int64, onProgress func(int)) error {
 	var list strings.Builder
-	list.WriteString("file '" + escapeConcatPath(introPath) + "'\n")
+	if introPath != "" {
+		list.WriteString("file '" + escapeConcatPath(introPath) + "'\n")
+	}
 	list.WriteString("file '" + escapeConcatPath(compPath) + "'\n")
-	list.WriteString("file '" + escapeConcatPath(outroPath) + "'\n")
 	if err := os.WriteFile(filepath.Join(workDir, "concat.txt"), []byte(list.String()), 0o644); err != nil {
 		return err
 	}
@@ -630,29 +886,38 @@ func (m *Media) concatFinal(workDir, introPath, compPath, outroPath, outPath str
 		"-f", "concat", "-safe", "0", "-i", "concat.txt",
 		"-c", "copy", "-movflags", "+faststart", outPath,
 	}
-	if err := runFFmpegCmdProgress(m.cfg, workDir, totalMs, onProgress, copyArgs...); err == nil {
+	if err := runFFmpegCmdProgress(jobCtx, m.cfg, workDir, totalMs, onProgress, copyArgs...); err == nil {
 		return nil
+	} else if jobCtx.Err() != nil {
+		return jobCtx.Err()
 	} else {
 		log.Printf("[owk] concat copy 失败，回退重编码: %v", err)
 	}
-	fps := strconv.Itoa(m.cfg.FPS)
-	args := []string{
-		"-y", "-hide_banner", "-loglevel", "error",
-		"-i", introPath, "-i", compPath, "-i", outroPath,
-		"-filter_complex", "[0:v][0:a][1:v][1:a][2:v][2:a]concat=n=3:v=1:a=1[v][a]",
-		"-map", "[v]", "-map", "[a]",
-		"-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
-		"-r", fps, "-g", "60", "-keyint_min", "30", "-sc_threshold", "0",
+	args := []string{"-y", "-hide_banner", "-loglevel", "error"}
+	filter := ""
+	count := 0
+	if introPath != "" {
+		args = append(args, "-i", introPath)
+		filter += "[" + strconv.Itoa(count) + ":v][" + strconv.Itoa(count) + ":a]"
+		count++
+	}
+	args = append(args, "-i", compPath)
+	filter += "[" + strconv.Itoa(count) + ":v][" + strconv.Itoa(count) + ":a]"
+	count++
+	filter += "concat=n=" + strconv.Itoa(count) + ":v=1:a=1[v][a]"
+	args = append(args, "-filter_complex", filter, "-map", "[v]", "-map", "[a]")
+	args = append(args, m.videoEncodeArgs()...)
+	args = append(args,
 		"-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
 		"-movflags", "+faststart", outPath,
-	}
-	return runFFmpegCmdProgress(m.cfg, workDir, totalMs, onProgress, args...)
+	)
+	return runFFmpegCmdProgress(jobCtx, m.cfg, workDir, totalMs, onProgress, args...)
 }
 
 func (m *Media) QRPath() string { return m.qrPath }
 
 func (m *Media) composeKey() string {
-	return fmt.Sprintf("v7|%s|%d|%d|%d|%d|%d|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.OutroMs, m.cfg.AssFont, m.mvSrc.Name())
+	return fmt.Sprintf("v8|%s|%d|%d|%d|%d|%s|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.AssFont, m.mvSrc.Name(), m.cfg.VideoEncoder)
 }
 
 func (m *Media) ComposedURL(songID, rev string) string {

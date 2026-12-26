@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,10 +11,10 @@ import (
 
 const qrOverlayAlpha = "0.6"
 
-// genIntroOutroCard 生成 2s 的片头/片尾卡片：二维码（半透明）+ 标题 + 播放列表前 5 首。
-// label 为“当前播放/即将播放”，title 为歌名或“无下一首”，list 为播放列表前 5 首标题。
+// genIntroCard 生成独立 2s 片头卡片：二维码（半透明）+ 标题 + 播放列表前 5 首。
+// 片头由独立缓存复用，与合成层分开；取消片尾，固定显示“当前播放”。
 // 输出与 composeMV 使用相同的编码参数，便于 concat -c copy。
-func genIntroOutroCard(cfg Config, qrPath, workDir, outPath string, durMs int64, label, title string, list []string) error {
+func genIntroCard(jobCtx context.Context, cfg Config, qrPath, workDir, outPath string, durMs int64, title string, list []string, videoArgs []string) error {
 	if durMs <= 0 {
 		durMs = 2000
 	}
@@ -34,13 +35,12 @@ func genIntroOutroCard(cfg Config, qrPath, workDir, outPath string, durMs int64,
 		}
 		return file, nil
 	}
-	label = sanitizeDisplayText(label)
 	title = sanitizeDisplayText(title)
 	brandFile, err := writeTxt("brand", "OPENwebKTV")
 	if err != nil {
 		return err
 	}
-	labelFile, err := writeTxt("label", label)
+	labelFile, err := writeTxt("label", "当前播放")
 	if err != nil {
 		return err
 	}
@@ -125,10 +125,11 @@ func genIntroOutroCard(cfg Config, qrPath, workDir, outPath string, durMs int64,
 		"-i", qrPath,
 		"-filter_complex", chain.String(),
 		"-map", "[v]", "-map", "1:a",
-		"-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
-		"-r", strconv.Itoa(cfg.FPS), "-g", "60", "-keyint_min", "30", "-sc_threshold", "0",
-		"-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-		"-t", durSec, "-movflags", "+faststart", outPath,
 	}
-	return runFFmpegCmd(cfg, workDir, args...)
+	args = append(args, videoArgs...)
+	args = append(args,
+		"-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+		"-t", durSec, outPath,
+	)
+	return runFFmpegCmdContext(jobCtx, cfg, workDir, args...)
 }

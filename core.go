@@ -95,7 +95,6 @@ type PlayerView struct {
 	DurationMs      int64        `json:"durationMs"`
 	MVMs            int64        `json:"mvMs"`
 	IntroMs         int64        `json:"introMs"`
-	OutroMs         int64        `json:"outroMs"`
 	QueueLen        int          `json:"queueLen"`
 	Index           int          `json:"index"`
 	Current         *CurrentView `json:"current"`
@@ -670,8 +669,8 @@ func (c *Core) resolveTrackLocked(song *Song) (*LyricTrack, []rankedTrack) {
 	return ranked[0].Track, ranked
 }
 
-// composeContextAtLocked 计算播放列表第 idx 位的片头/片尾上下文：
-// 列表前 5 首从该歌曲开始（含当前歌曲及其后最多 4 首），下一首为其后一首（无则为空）。
+// composeContextAtLocked 计算播放列表第 idx 位的片头上下文：
+// 列表前 5 首从该歌曲开始（含当前歌曲及其后最多 4 首），下一首为其后一首（无则为空）；片尾已取消。
 func (c *Core) composeContextAtLocked(idx int) ComposeContext {
 	if idx < 0 || idx >= len(c.playlist) {
 		return ComposeContext{Key: "none|"}
@@ -1024,8 +1023,8 @@ func (c *Core) prepareLyricsForComposeLocked(song *Song) bool {
 
 func (c *Core) ensureTopLocked() {
 	n := len(c.playlist)
-	if n > 5 {
-		n = 5
+	if n > 3 {
+		n = 3
 	}
 	for i := 0; i < n; i++ {
 		c.ensureFinalAtLocked(i)
@@ -1069,7 +1068,6 @@ func (c *Core) playerViewLocked() PlayerView {
 		PositionMs:  c.position,
 		DurationMs:  c.dur,
 		IntroMs:     c.cfg.IntroMs,
-		OutroMs:     c.cfg.OutroMs,
 		QueueLen:    len(c.playlist),
 		Index:       c.curIdx,
 		MVConnected: c.mvConnected,
@@ -1431,8 +1429,12 @@ func (c *Core) removeCurrentForSwitchLocked() int {
 		return -1
 	}
 	idx := c.curIdx
+	removedID := c.playlist[idx]
 	c.playlist = append(c.playlist[:idx], c.playlist[idx+1:]...)
 	c.curIdx = -1
+	if c.media != nil {
+		c.media.CancelFinalIfComposing(removedID)
+	}
 	if idx >= len(c.playlist) {
 		return -1
 	}
@@ -1473,8 +1475,12 @@ func (c *Core) prevLocked() {
 		return
 	}
 	idx := c.curIdx
+	removedID := c.playlist[idx]
 	c.playlist = append(c.playlist[:idx], c.playlist[idx+1:]...)
 	c.curIdx = -1
+	if c.media != nil {
+		c.media.CancelFinalIfComposing(removedID)
+	}
 	c.saveLocked()
 	c.ensureTopLocked()
 	c.selectIndexLocked(idx - 1)
@@ -1845,7 +1851,11 @@ func (c *Core) playIndexLocked(idx int) {
 		return
 	}
 	old := c.curIdx
+	removedID := c.playlist[old]
 	c.playlist = append(c.playlist[:old], c.playlist[old+1:]...)
+	if c.media != nil {
+		c.media.CancelFinalIfComposing(removedID)
+	}
 	if idx > old {
 		idx--
 	}
@@ -1917,6 +1927,9 @@ func (c *Core) handleRemovePlaylistLocked(ctl *Ctl, idx int) {
 	removedID := c.playlist[idx]
 	removedSong := c.cat.Get(removedID)
 	c.playlist = append(c.playlist[:idx], c.playlist[idx+1:]...)
+	if c.media != nil {
+		c.media.CancelFinalIfComposing(removedID)
+	}
 	if len(c.playlist) == 0 {
 		c.stopLocked()
 	} else if wasCurrent {
@@ -1939,8 +1952,14 @@ func (c *Core) handleRemovePlaylistLocked(ctl *Ctl, idx int) {
 }
 
 func (c *Core) handleClearPlaylistLocked(ctl *Ctl) {
+	old := append([]string(nil), c.playlist...)
 	c.playlist = nil
 	c.stopLocked()
+	if c.media != nil {
+		for _, id := range old {
+			c.media.CancelFinalIfComposing(id)
+		}
+	}
 	c.saveLocked()
 	c.broadcastAllLocked()
 	c.sendNoticeLocked(ctl, "已清空播放列表", "info")

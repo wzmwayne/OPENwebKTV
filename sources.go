@@ -15,7 +15,7 @@ type MVProgress struct {
 // MVSource 是原始 MV 的来源（下载 / 生成）。接入真实源：实现该接口并在 NewMVSource 中注册。
 type MVSource interface {
 	Name() string
-	// FetchMV 把歌曲的原始 MV（不含歌词/二维码/片头片尾）写入 outPath（绝对路径），
+	// FetchMV 把歌曲的原始 MV（不含歌词/二维码/片头）写入 outPath（绝对路径），
 	// 可选通过 progress 汇报阶段与 0-100 进度。
 	FetchMV(ctx context.Context, song *Song, outPath string, progress func(MVProgress)) error
 }

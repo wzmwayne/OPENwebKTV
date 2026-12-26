@@ -22,7 +22,6 @@ func testConfig(t *testing.T) Config {
 		Height:       720,
 		FPS:          30,
 		IntroMs:      2000,
-		OutroMs:      2000,
 		MVSource:     "bilibili",
 		LyricSource:  "none",
 		SearchSource: "bilibili",
@@ -189,7 +188,7 @@ func TestRelativeDataDirBecomesAbsolute(t *testing.T) {
 	}
 	defer os.Chdir(oldwd)
 	cat := newTestCatalog()
-	m, err := NewMedia(Config{DataDir: "rel-data", PublicURL: "http://127.0.0.1:6780", FFmpeg: "ffmpeg", FFprobe: "ffprobe", Width: 1280, Height: 720, FPS: 30, IntroMs: 2000, OutroMs: 2000}, cat, nil)
+	m, err := NewMedia(Config{DataDir: "rel-data", PublicURL: "http://127.0.0.1:6780", FFmpeg: "ffmpeg", FFprobe: "ffprobe", Width: 1280, Height: 720, FPS: 30, IntroMs: 2000}, cat, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,5 +665,71 @@ func TestPrepareDisplayShowsDownloadStage(t *testing.T) {
 	status, stage, progress = c.prepareDisplayLocked(song, FinalState{Status: "pending", Stage: "排队中"})
 	if status != "pending" || stage != "排队中" || progress != 0 {
 		t.Fatalf("queued state should stay pending: %q %q %d", status, stage, progress)
+	}
+}
+
+func TestCancelFinalIfComposing(t *testing.T) {
+	cfg := testConfig(t)
+	core, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := core.media
+	id := "test-01"
+	paths := []string{
+		filepath.Join(m.finalDir, id+".mp4"),
+		filepath.Join(m.finalDir, id+".json"),
+		filepath.Join(m.compDir, id+".mp4"),
+		filepath.Join(m.compDir, id+".json"),
+		filepath.Join(m.introDir, id+".mp4"),
+		filepath.Join(m.introDir, id+".json"),
+	}
+	for _, p := range paths {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobCtx, cancel := context.WithCancel(context.Background())
+	m.mu.Lock()
+	m.gen[id] = 7
+	m.finalCancel[id] = finalCancelEntry{gen: 7, cancel: cancel}
+	m.final[id] = &FinalState{SongID: id, Status: "processing", Gen: 7}
+	m.comp[id] = &CompState{SongID: id, Path: paths[2]}
+	m.intro[id] = &IntroState{SongID: id, Path: paths[4]}
+	m.mu.Unlock()
+
+	m.CancelFinalIfComposing(id)
+	select {
+	case <-jobCtx.Done():
+	default:
+		t.Fatal("composing job context should be cancelled")
+	}
+	m.mu.Lock()
+	_, hasFinal := m.final[id]
+	_, hasComp := m.comp[id]
+	_, hasIntro := m.intro[id]
+	_, hasCancel := m.finalCancel[id]
+	m.mu.Unlock()
+	if hasFinal || hasComp || hasIntro || hasCancel {
+		t.Fatalf("states should be cleared: final=%v comp=%v intro=%v cancel=%v", hasFinal, hasComp, hasIntro, hasCancel)
+	}
+	for _, p := range paths {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("file should be removed: %s (%v)", p, err)
+		}
+	}
+}
+
+func TestVideoEncodeArgsDefaultModerate(t *testing.T) {
+	cfg := testConfig(t)
+	args := strings.Join(videoEncodeArgs("libx264", cfg), " ")
+	if !strings.Contains(args, "-preset superfast") || !strings.Contains(args, "-crf 28") {
+		t.Fatalf("unexpected software encoder args: %s", args)
+	}
+	if args := strings.Join(videoEncodeArgs("h264_nvenc", cfg), " "); !strings.Contains(args, "h264_nvenc") || !strings.Contains(args, "-maxrate 2M") {
+		t.Fatalf("unexpected nvenc args: %s", args)
 	}
 }
