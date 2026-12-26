@@ -169,6 +169,7 @@ type persistState struct {
 	Controllers  map[string]int              `json:"controllers"`
 	Playlist     []string                    `json:"playlist"`
 	LyricSel     map[string]string           `json:"lyricSel"`
+	AutoLyricSel map[string]string           `json:"autoLyricSel,omitempty"`
 	LyricOffsets map[string]map[string]int64 `json:"lyricOffsets,omitempty"`
 	History      []string                    `json:"history,omitempty"`
 	Songs        map[string]persistedSong    `json:"songs,omitempty"`
@@ -191,6 +192,7 @@ type Core struct {
 	tokens       map[string]int
 	playlist     []string
 	lyricSel     map[string]string
+	autoLyricSel map[string]string
 	lyricOffsets map[string]map[string]int64
 	history      []string
 
@@ -230,6 +232,7 @@ func NewCore(cfg Config) (*Core, error) {
 		songInfoAt:    map[string]time.Time{},
 		tokens:        map[string]int{},
 		lyricSel:      map[string]string{},
+		autoLyricSel:  map[string]string{},
 		lyricOffsets:  map[string]map[string]int64{},
 		ctls:          map[int]*Ctl{},
 		mvConns:       map[*wsClient]struct{}{},
@@ -274,6 +277,9 @@ func (c *Core) loadState() {
 	}
 	if st.LyricSel != nil {
 		c.lyricSel = st.LyricSel
+	}
+	if st.AutoLyricSel != nil {
+		c.autoLyricSel = st.AutoLyricSel
 	}
 	if st.LyricOffsets != nil {
 		c.lyricOffsets = st.LyricOffsets
@@ -324,6 +330,9 @@ func (c *Core) saveLocked() {
 	for id := range c.lyricSel {
 		ids[id] = true
 	}
+	for id := range c.autoLyricSel {
+		ids[id] = true
+	}
 	for id := range c.lyricOffsets {
 		ids[id] = true
 	}
@@ -349,6 +358,7 @@ func (c *Core) saveLocked() {
 		Controllers:  c.tokens,
 		Playlist:     c.playlist,
 		LyricSel:     c.lyricSel,
+		AutoLyricSel: c.autoLyricSel,
 		LyricOffsets: c.lyricOffsets,
 		History:      c.history,
 		Songs:        songs,
@@ -555,11 +565,49 @@ func (c *Core) desiredTrackIDLocked(song *Song) string {
 	if song == nil {
 		return ""
 	}
-	tr, _, _ := resolveTrack(song, c.lyricSel[song.ID])
+	tr, _ := c.resolveTrackLocked(song)
 	if tr == nil {
 		return noLyricsTrackID
 	}
 	return tr.ID
+}
+
+// resolveTrackLocked 解析歌曲当前使用的歌词来源：显式选择优先；自动最优一旦决定就固定下来，
+// 之后手动调整偏移或卡片排序变化都不会改变，直到刷新歌词/切换分P/自动来源失效。
+func (c *Core) resolveTrackLocked(song *Song) (*LyricTrack, []rankedTrack) {
+	if song == nil {
+		return nil, nil
+	}
+	ranked := rankLyrics(song)
+	if sel := c.lyricSel[song.ID]; sel != "" {
+		for _, r := range ranked {
+			if r.Track.ID == sel {
+				return r.Track, ranked
+			}
+		}
+	}
+	if id := c.autoLyricSel[song.ID]; id != "" {
+		for _, r := range ranked {
+			if r.Track.ID == id {
+				return r.Track, ranked
+			}
+		}
+	}
+	if len(ranked) == 0 {
+		if c.autoLyricSel != nil {
+			delete(c.autoLyricSel, song.ID)
+		}
+		return nil, ranked
+	}
+	id := ranked[0].Track.ID
+	if c.autoLyricSel == nil {
+		c.autoLyricSel = map[string]string{}
+	}
+	if c.autoLyricSel[song.ID] != id {
+		c.autoLyricSel[song.ID] = id
+		c.saveLocked()
+	}
+	return ranked[0].Track, ranked
 }
 
 // composeContextAtLocked 计算播放列表第 idx 位的片头/片尾上下文：
@@ -802,6 +850,7 @@ func (c *Core) handleSelectPageLocked(ctl *Ctl, songID string, page int) {
 		}
 	}
 	delete(c.lyricSel, song.ID)
+	delete(c.autoLyricSel, song.ID)
 	delete(c.lyricState, song.ID)
 	delete(c.lyricAt, song.ID)
 	song.Lyrics = nil
@@ -1010,8 +1059,8 @@ func (c *Core) detailViewLocked(ctl *Ctl) *DetailView {
 	if song == nil {
 		return nil
 	}
-	ranked := rankLyrics(song)
-	tr, _, _ := resolveTrack(song, c.lyricSel[song.ID])
+	tr, ranked := c.resolveTrackLocked(song)
+	autoID := c.autoLyricSel[song.ID]
 	selectedID := ""
 	if tr != nil {
 		selectedID = tr.ID
@@ -1033,7 +1082,7 @@ func (c *Core) detailViewLocked(ctl *Ctl) *DetailView {
 			EndMs:          r.EndMs,
 			Rank:           r.Rank,
 			Lines:          presentLines(r.Track),
-			Auto:           r.Rank == 1,
+			Auto:           r.Track.ID == autoID,
 			Selected:       r.Track.ID == selectedID,
 		})
 	}
@@ -1067,9 +1116,7 @@ func (c *Core) detailViewLocked(ctl *Ctl) *DetailView {
 		LyricStatus:      lyricStatus,
 		InPlaylist:       c.inPlaylistLocked(song.ID),
 	}
-	if len(ranked) > 0 {
-		dv.AutoID = ranked[0].Track.ID
-	}
+	dv.AutoID = autoID
 	return dv
 }
 
@@ -1669,11 +1716,19 @@ func (c *Core) handleRefreshLyricsLocked(ctl *Ctl, songID string) {
 			log.Printf("[owk] 清除歌词缓存失败 %s/P%d: %v", song.ID, songPageNumber(song), err)
 		}
 	}
+	c.media.InvalidateFinal(song.ID)
+	song.Lyrics = nil
+	delete(c.autoLyricSel, song.ID)
+	delete(c.lyricState, song.ID)
 	c.lyricState[song.ID] = "loading"
 	c.lyricAt[song.ID] = time.Now()
-	c.media.InvalidateFinal(song.ID)
-	go c.loadLyrics(song)
+	for _, ct := range c.ctls {
+		if ct.State.DetailSong == song.ID {
+			ct.State.PreviewLyric = ""
+		}
+	}
 	c.broadcastAllLocked()
+	go c.loadLyrics(song)
 	c.sendNoticeLocked(ctl, "正在刷新歌词…", "info")
 }
 

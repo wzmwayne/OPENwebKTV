@@ -598,6 +598,7 @@
             '<button type="button" class="mdst-button mdst-button--sm" data-offset-step="' + esc(o.id) + '" data-step="-100">-0.1s</button>' +
             '<button type="button" class="mdst-button mdst-button--sm" data-offset-step="' + esc(o.id) + '" data-step="100">+0.1s</button>' +
             '<button type="button" class="mdst-button mdst-button--sm" data-offset-step="' + esc(o.id) + '" data-step="500">+0.5s</button>' +
+            '<button type="button" class="mdst-button mdst-button--sm mdst-button--borderless" data-offset-reset="' + esc(o.id) + '"' + (manualMs === 0 ? ' disabled' : '') + '>还原偏移</button>' +
           '</div>' +
           '<div class="offset-note">正值延后歌词，负值提前歌词；只作用于该歌词来源，预览与成片自动同步。</div>' +
         '</div>';
@@ -804,6 +805,11 @@
       var opt = findOption(sid);
       var cur = opt ? (Number(opt.manualOffsetMs) || 0) : 0;
       sendLyricOffset(sid, cur + (Number(step.getAttribute('data-step')) || 0));
+      return;
+    }
+    var resetBtn = e.target.closest('[data-offset-reset]');
+    if (resetBtn) {
+      sendLyricOffset(resetBtn.getAttribute('data-offset-reset'), 0);
       return;
     }
     var sel = e.target.closest('[data-select]');

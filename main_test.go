@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -466,4 +467,85 @@ func TestCorePageSwitch(t *testing.T) {
 	if ctl.State.Results[0].DurationMs != 196000 {
 		t.Fatalf("result duration not updated after page switch: %d", ctl.State.Results[0].DurationMs)
 	}
+}
+
+type testLyricSource struct {
+	calls       int
+	invalidated string
+	invPage     int
+}
+
+func (*testLyricSource) Name() string { return "test" }
+
+func (s *testLyricSource) FetchLyrics(ctx context.Context, song *Song) ([]LyricTrack, error) {
+	s.calls++
+	return nil, nil
+}
+
+func (s *testLyricSource) InvalidateLyrics(bvid string, page int) error {
+	s.invalidated = bvid
+	s.invPage = page
+	return nil
+}
+
+func TestAutoSelectionStickyAfterOffset(t *testing.T) {
+	cfg := testConfig(t)
+	core, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTestSongs(core)
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	song := core.cat.Get("test-01")
+	first := core.desiredTrackIDLocked(song)
+	if first != "src-a-word" || core.autoLyricSel[song.ID] != first {
+		t.Fatalf("initial auto = %q map=%q", first, core.autoLyricSel[song.ID])
+	}
+	// 把另一个来源调到时间差更好，固定后的最优也不能变化
+	core.handleSetLyricOffsetLocked(&Ctl{ID: 1}, song.ID, "src-c-word", 3000)
+	if got := core.desiredTrackIDLocked(song); got != first {
+		t.Fatalf("auto changed after offset: %q -> %q", first, got)
+	}
+	// 显式选择后恢复自动，仍回到之前固定的最优
+	core.lyricSel[song.ID] = "src-c-word"
+	if got := core.desiredTrackIDLocked(song); got != "src-c-word" {
+		t.Fatalf("explicit selection ignored: %q", got)
+	}
+	delete(core.lyricSel, song.ID)
+	if got := core.desiredTrackIDLocked(song); got != first {
+		t.Fatalf("auto decision not restored: %q", got)
+	}
+}
+
+func TestRefreshLyricsClearsCardsAndCache(t *testing.T) {
+	cfg := testConfig(t)
+	core, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTestSongs(core)
+	src := &testLyricSource{}
+	core.lyricSrc = src
+	song := core.cat.Get("test-01")
+	song.Pages = []MVPage{{Page: 1, Part: "test", DurationMs: song.DurationMs}}
+	song.Page = 1
+	ctl := &Ctl{ID: 1, State: CtlState{DetailSong: song.ID}, conns: map[*wsClient]struct{}{}}
+	core.mu.Lock()
+	core.autoLyricSel[song.ID] = "src-a-word"
+	core.handleRefreshLyricsLocked(ctl, song.ID)
+	if src.invalidated != song.ID || src.invPage != songPageNumber(song) {
+		t.Fatalf("cache not invalidated: %q page %d", src.invalidated, src.invPage)
+	}
+	if song.Lyrics != nil {
+		t.Fatalf("lyrics should be cleared immediately")
+	}
+	if _, ok := core.autoLyricSel[song.ID]; ok {
+		t.Fatalf("auto selection should be reset on refresh")
+	}
+	det := core.detailViewLocked(ctl)
+	if len(det.Options) != 0 || det.LyricStatus != "loading" {
+		t.Fatalf("cards should be empty while refreshing: options=%d status=%q", len(det.Options), det.LyricStatus)
+	}
+	core.mu.Unlock()
 }
