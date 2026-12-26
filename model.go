@@ -89,10 +89,20 @@ type Song struct {
 	DurationMs  int64        `json:"durationMs"`
 	Source      string       `json:"source,omitempty"`
 	SearchQuery string       `json:"searchQuery,omitempty"`
+	Page        int          `json:"page,omitempty"`
+	Pages       []MVPage     `json:"pages,omitempty"`
 	Cover       string       `json:"cover,omitempty"`
 	Color       string       `json:"color,omitempty"`
 	Freq        int          `json:"freq,omitempty"`
 	Lyrics      []LyricTrack `json:"lyrics,omitempty"`
+}
+
+// songPageNumber 返回当前选择的分 P（默认 P1）。
+func songPageNumber(song *Song) int {
+	if song == nil || song.Page <= 0 {
+		return 1
+	}
+	return song.Page
 }
 
 func (s *Song) Track(id string) *LyricTrack {
@@ -136,11 +146,11 @@ func rankLyrics(song *Song) []rankedTrack {
 		if a.HasWord != b.HasWord {
 			return a.HasWord
 		}
-		if a.Track.Priority != b.Track.Priority {
-			return a.Track.Priority < b.Track.Priority
-		}
 		if a.DiffMs != b.DiffMs {
 			return a.DiffMs < b.DiffMs
+		}
+		if a.Track.Priority != b.Track.Priority {
+			return a.Track.Priority < b.Track.Priority
 		}
 		ao, bo := abs64(a.Track.OffsetMs), abs64(b.Track.OffsetMs)
 		if ao != bo {

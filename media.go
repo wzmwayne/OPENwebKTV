@@ -22,6 +22,7 @@ type RawState struct {
 	SongID   string
 	Status   string // processing | ready | failed
 	Stage    string
+	Page     int
 	Progress int
 	Path     string
 	URL      string
@@ -68,12 +69,14 @@ type Media struct {
 	mvSrc  MVSource
 	notify func(string)
 
-	mu          sync.Mutex
-	raw         map[string]*RawState
-	rawBuilding map[string]chan struct{}
-	final       map[string]*FinalState
-	gen         map[string]int
-	sem         chan struct{}
+	mu              sync.Mutex
+	raw             map[string]*RawState
+	rawBuilding     map[string]chan struct{}
+	rawBuildingPage map[string]int
+	rawGen          map[string]int
+	final           map[string]*FinalState
+	gen             map[string]int
+	sem             chan struct{}
 
 	mvDir     string
 	finalDir  string
@@ -95,20 +98,22 @@ func NewMedia(cfg Config, cat *Catalog, notify func(string)) (*Media, error) {
 		}
 	}
 	m := &Media{
-		cfg:         cfg,
-		cat:         cat,
-		mvSrc:       NewMVSource(cfg),
-		notify:      notify,
-		raw:         make(map[string]*RawState),
-		rawBuilding: make(map[string]chan struct{}),
-		final:       make(map[string]*FinalState),
-		gen:         make(map[string]int),
-		sem:         make(chan struct{}, 2),
-		mvDir:       mvDir,
-		finalDir:    finalDir,
-		assetsDir:   assetsDir,
-		tmpDir:      tmpDir,
-		qrPath:      filepath.Join(assetsDir, "qr.png"),
+		cfg:             cfg,
+		cat:             cat,
+		mvSrc:           NewMVSource(cfg),
+		notify:          notify,
+		raw:             make(map[string]*RawState),
+		rawBuilding:     make(map[string]chan struct{}),
+		rawBuildingPage: make(map[string]int),
+		rawGen:          make(map[string]int),
+		final:           make(map[string]*FinalState),
+		gen:             make(map[string]int),
+		sem:             make(chan struct{}, 2),
+		mvDir:           mvDir,
+		finalDir:        finalDir,
+		assetsDir:       assetsDir,
+		tmpDir:          tmpDir,
+		qrPath:          filepath.Join(assetsDir, "qr.png"),
 	}
 	if err := m.prepareAssets(); err != nil {
 		return nil, err
@@ -136,14 +141,14 @@ func (m *Media) prepareAssets() error {
 
 func (m *Media) loadExisting() {
 	for _, song := range m.cat.All() {
-		rawPath := filepath.Join(m.mvDir, song.ID+".mp4")
+		rawPath := filepath.Join(m.mvDir, rawMVFileName(song))
 		if st, err := os.Stat(rawPath); err == nil && st.Mode().IsRegular() {
 			dur, err := m.probeDurMs(rawPath)
 			if err != nil || dur <= 0 {
 				dur = song.DurationMs
 			}
 			rev := revOf(rawPath)
-			m.raw[song.ID] = &RawState{SongID: song.ID, Status: "ready", Stage: "完成", Progress: 100, Path: rawPath, URL: "/media/mv/" + song.ID + ".mp4?v=" + rev, DurMs: dur, Rev: rev}
+			m.raw[song.ID] = &RawState{SongID: song.ID, Status: "ready", Stage: "完成", Page: songPageNumber(song), Progress: 100, Path: rawPath, URL: "/media/mv/" + filepath.Base(rawPath) + "?v=" + rev, DurMs: dur, Rev: rev}
 		}
 		finalPath := filepath.Join(m.finalDir, song.ID+".mp4")
 		sidePath := filepath.Join(m.finalDir, song.ID+".json")
@@ -224,45 +229,65 @@ func (m *Media) EnsureRaw(song *Song) {
 	m.mu.Unlock()
 }
 
+func rawMVFileName(song *Song) string {
+	return fmt.Sprintf("%s-p%d.mp4", song.ID, songPageNumber(song))
+}
+
 func (m *Media) ensureRawLocked(song *Song) (<-chan struct{}, bool) {
-	if st := m.raw[song.ID]; st != nil && st.Status == "ready" && fileExists(st.Path) {
+	page := songPageNumber(song)
+	if st := m.raw[song.ID]; st != nil && st.Status == "ready" && st.Page == page && fileExists(st.Path) {
 		ch := make(chan struct{})
 		close(ch)
 		return ch, false
 	}
-	if ch, ok := m.rawBuilding[song.ID]; ok {
+	if ch, ok := m.rawBuilding[song.ID]; ok && m.rawBuildingPage[song.ID] == page {
 		return ch, false
 	}
+	m.rawGen[song.ID]++
+	gen := m.rawGen[song.ID]
 	ch := make(chan struct{})
 	m.rawBuilding[song.ID] = ch
-	m.raw[song.ID] = &RawState{SongID: song.ID, Status: "processing", Stage: "获取原始 MV"}
+	m.rawBuildingPage[song.ID] = page
+	songCopy := *song
+	songCopy.Page = page
+	m.raw[song.ID] = &RawState{SongID: song.ID, Status: "processing", Stage: "获取原始 MV", Page: page}
 	go func() {
-		err := m.buildRawMV(song, func(p MVProgress) {
-			m.updateRawProgress(song.ID, p)
+		err := m.buildRawMV(&songCopy, func(p MVProgress) {
+			m.updateRawProgress(song.ID, gen, p)
 		})
 		m.mu.Lock()
-		delete(m.rawBuilding, song.ID)
-		if err != nil {
-			log.Printf("[owk] 获取 MV 失败 %s: %v", song.ID, err)
-			m.raw[song.ID] = &RawState{SongID: song.ID, Status: "failed", Error: err.Error()}
-		} else {
-			p := filepath.Join(m.mvDir, song.ID+".mp4")
-			dur, derr := m.probeDurMs(p)
-			if derr != nil || dur <= 0 {
-				dur = song.DurationMs
+		current := m.rawGen[song.ID] == gen
+		if current {
+			delete(m.rawBuilding, song.ID)
+			delete(m.rawBuildingPage, song.ID)
+			if err != nil {
+				log.Printf("[owk] 获取 MV 失败 %s/P%d: %v", song.ID, page, err)
+				m.raw[song.ID] = &RawState{SongID: song.ID, Status: "failed", Page: page, Error: err.Error()}
+			} else {
+				p := filepath.Join(m.mvDir, rawMVFileName(&songCopy))
+				dur, derr := m.probeDurMs(p)
+				if derr != nil || dur <= 0 {
+					dur = songCopy.DurationMs
+				}
+				rev := revOf(p)
+				m.raw[song.ID] = &RawState{SongID: song.ID, Status: "ready", Stage: "完成", Page: page, Progress: 100, Path: p, URL: "/media/mv/" + filepath.Base(p) + "?v=" + rev, DurMs: dur, Rev: rev}
 			}
-			rev := revOf(p)
-			m.raw[song.ID] = &RawState{SongID: song.ID, Status: "ready", Stage: "完成", Progress: 100, Path: p, URL: "/media/mv/" + song.ID + ".mp4?v=" + rev, DurMs: dur, Rev: rev}
 		}
 		m.mu.Unlock()
 		close(ch)
-		m.fire(song.ID)
+		if current {
+			m.fire(song.ID)
+		}
 	}()
 	return ch, true
 }
 
-func (m *Media) updateRawProgress(songID string, p MVProgress) {
+func (m *Media) updateRawProgress(songID string, gen int, p MVProgress) {
 	m.mu.Lock()
+	if m.rawGen[songID] != gen {
+		m.mu.Unlock()
+		return
+	}
 	st := m.raw[songID]
 	if st == nil || st.Status != "processing" {
 		m.mu.Unlock()
@@ -554,7 +579,7 @@ func (m *Media) buildRawMV(song *Song, progress func(MVProgress)) error {
 	if !fileExists(outTmp) {
 		return fmt.Errorf("MV 源 %s 未产出文件", m.mvSrc.Name())
 	}
-	return os.Rename(outTmp, filepath.Join(m.mvDir, song.ID+".mp4"))
+	return os.Rename(outTmp, filepath.Join(m.mvDir, rawMVFileName(song)))
 }
 
 func (m *Media) composeMV(raw RawState, workDir, outPath string, onProgress func(int)) error {
@@ -627,7 +652,7 @@ func (m *Media) concatFinal(workDir, introPath, compPath, outroPath, outPath str
 func (m *Media) QRPath() string { return m.qrPath }
 
 func (m *Media) composeKey() string {
-	return fmt.Sprintf("v6|%s|%d|%d|%d|%d|%d|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.OutroMs, m.cfg.AssFont, m.mvSrc.Name())
+	return fmt.Sprintf("v7|%s|%d|%d|%d|%d|%d|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.OutroMs, m.cfg.AssFont, m.mvSrc.Name())
 }
 
 func (m *Media) ComposedURL(songID, rev string) string {

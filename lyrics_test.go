@@ -122,7 +122,7 @@ func TestLyricCacheByBVID(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].ID != "netease-yrc" {
 		t.Fatalf("first fetch = %+v err=%v", got, err)
 	}
-	path := lyricCachePath(dir, song.ID)
+	path := lyricCachePath(dir, lyricCacheKey(song))
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("cache file not created at %s: %v", path, err)
 	}
@@ -206,5 +206,16 @@ func TestNeRankFallbackSongs(t *testing.T) {
 	ranked := neRankFallbackSongs(songs, q, 240000)
 	if len(ranked) != 2 || ranked[0].song.ID != 1 || ranked[0].variantRank != 0 || ranked[1].variantRank != 1 {
 		t.Fatalf("fallback ranking wrong: %+v", ranked)
+	}
+}
+
+func TestLyricCacheKeyIncludesPage(t *testing.T) {
+	s := &Song{ID: "BV1key", Page: 1}
+	if got := lyricCacheKey(s); got != "BV1key-p1" {
+		t.Fatalf("cache key = %q", got)
+	}
+	s.Page = 3
+	if got := lyricCacheKey(s); got != "BV1key-p3" {
+		t.Fatalf("cache key = %q", got)
 	}
 }

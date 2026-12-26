@@ -64,8 +64,15 @@ func (c *Catalog) RegisterSong(s *Song) {
 		if s.Artist != "" {
 			old.Artist = s.Artist
 		}
-		if s.DurationMs > 0 {
+		// 搜索结果的时长是多 P 合计时长；若已经解析过当前分 P，则不要用搜索时长覆盖。
+		if s.DurationMs > 0 && (len(s.Pages) > 0 || len(old.Pages) == 0 || s.Page > 0) {
 			old.DurationMs = s.DurationMs
+		}
+		if s.Page > 0 {
+			old.Page = s.Page
+		}
+		if len(s.Pages) > 0 {
+			old.Pages = s.Pages
 		}
 		if s.Source != "" {
 			old.Source = s.Source

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testConfig(t *testing.T) Config {
@@ -418,5 +419,51 @@ func TestManualLyricOffset(t *testing.T) {
 	}
 	if _, ok := core.lyricOffsets["test-01"]; ok {
 		t.Fatalf("zero offsets should be cleaned: %v", core.lyricOffsets)
+	}
+}
+
+func TestBiliChoosePage(t *testing.T) {
+	view := &biliView{CID: 1, Pages: []biliPage{
+		{CID: 10, Page: 1, Part: "原版", Duration: 198},
+		{CID: 20, Page: 2, Part: "Acoustic", Duration: 196},
+	}}
+	cases := []struct {
+		want int
+		cid  int64
+	}{{1, 10}, {2, 20}, {0, 10}, {9, 10}}
+	for _, c := range cases {
+		if got := chooseBiliPageCID(view, c.want); got != c.cid {
+			t.Fatalf("chooseBiliPageCID(%d) = %d, want %d", c.want, got, c.cid)
+		}
+	}
+}
+
+func TestCorePageSwitch(t *testing.T) {
+	cfg := testConfig(t)
+	cat := newTestCatalog()
+	song := cat.Get("test-01")
+	song.DurationMs = 3251000
+	ctl := &Ctl{ID: 1, State: CtlState{Tab: "search", Results: []SearchResult{{ID: song.ID, DurationMs: 3251000}}}, conns: map[*wsClient]struct{}{}}
+	c := &Core{
+		cfg: cfg, cat: cat, curIdx: -1,
+		lyricSel: map[string]string{}, lyricOffsets: map[string]map[string]int64{},
+		lyricState: map[string]string{}, lyricAt: map[string]time.Time{},
+		songInfoState: map[string]string{}, songInfoAt: map[string]time.Time{},
+		tokens: map[string]int{}, ctls: map[int]*Ctl{ctl.ID: ctl},
+	}
+	info := MVInfo{Pages: []MVPage{{Page: 1, Part: "原版", DurationMs: 198000}, {Page: 2, Part: "Acoustic", DurationMs: 196000}}}
+	c.applySongInfoLocked(song, info)
+	if song.Page != 1 || song.DurationMs != 198000 || len(song.Pages) != 2 {
+		t.Fatalf("apply info failed: page=%d dur=%d pages=%d", song.Page, song.DurationMs, len(song.Pages))
+	}
+	if ctl.State.Results[0].DurationMs != 198000 {
+		t.Fatalf("result duration not updated: %d", ctl.State.Results[0].DurationMs)
+	}
+	c.handleSelectPageLocked(ctl, song.ID, 2)
+	if song.Page != 2 || song.DurationMs != 196000 || song.Lyrics != nil {
+		t.Fatalf("select page failed: page=%d dur=%d lyrics=%d", song.Page, song.DurationMs, len(song.Lyrics))
+	}
+	if ctl.State.Results[0].DurationMs != 196000 {
+		t.Fatalf("result duration not updated after page switch: %d", ctl.State.Results[0].DurationMs)
 	}
 }

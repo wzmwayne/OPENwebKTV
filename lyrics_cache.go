@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 )
 
 const (
-	lyricCacheVersion  = 4
+	lyricCacheVersion  = 6
 	lyricCacheFoundTTL = 7 * 24 * time.Hour
 	lyricCacheMissTTL  = 12 * time.Hour
 	lyricCacheErrorTTL = 10 * time.Minute
@@ -37,6 +38,7 @@ type lyricSourceState struct {
 type lyricCacheFile struct {
 	Version   int                         `json:"version"`
 	BVID      string                      `json:"bvid"`
+	Page      int                         `json:"page"`
 	Title     string                      `json:"title,omitempty"`
 	Artist    string                      `json:"artist,omitempty"`
 	FetchedAt int64                       `json:"fetchedAt"`
@@ -61,8 +63,12 @@ type lyricInflight struct {
 
 var bvidFileRe = regexp.MustCompile("[^A-Za-z0-9_-]")
 
-func lyricCachePath(dir, bvid string) string {
-	safe := bvidFileRe.ReplaceAllString(strings.TrimSpace(bvid), "_")
+func lyricCacheKey(song *Song) string {
+	return fmt.Sprintf("%s-p%d", song.ID, songPageNumber(song))
+}
+
+func lyricCachePath(dir, key string) string {
+	safe := bvidFileRe.ReplaceAllString(strings.TrimSpace(key), "_")
 	if safe == "" {
 		safe = "unknown"
 	}
@@ -101,12 +107,14 @@ func (s *cachedLyricSource) FetchLyrics(ctx context.Context, song *Song) ([]Lyri
 }
 
 func (s *cachedLyricSource) fetchCached(ctx context.Context, song *Song) ([]LyricTrack, error) {
-	path := lyricCachePath(s.dir, song.ID)
+	page := songPageNumber(song)
+	key := lyricCacheKey(song)
+	path := lyricCachePath(s.dir, key)
 	now := s.now()
 	var old *lyricCacheFile
 	if b, err := os.ReadFile(path); err == nil {
 		var c lyricCacheFile
-		if json.Unmarshal(b, &c) == nil && c.Version == lyricCacheVersion && c.BVID == song.ID {
+		if json.Unmarshal(b, &c) == nil && c.Version == lyricCacheVersion && c.BVID == song.ID && c.Page == page {
 			old = &c
 			if c.ExpiresAt > now.Unix() {
 				return cloneLyricTracks(c.Tracks), nil
@@ -119,7 +127,7 @@ func (s *cachedLyricSource) fetchCached(ctx context.Context, song *Song) ([]Lyri
 	if s.inflight == nil {
 		s.inflight = map[string]*lyricInflight{}
 	}
-	if f := s.inflight[song.ID]; f != nil {
+	if f := s.inflight[key]; f != nil {
 		s.mu.Unlock()
 		select {
 		case <-f.done:
@@ -129,11 +137,11 @@ func (s *cachedLyricSource) fetchCached(ctx context.Context, song *Song) ([]Lyri
 		}
 	}
 	flight := &lyricInflight{done: make(chan struct{})}
-	s.inflight[song.ID] = flight
+	s.inflight[key] = flight
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		delete(s.inflight, song.ID)
+		delete(s.inflight, key)
 		close(flight.done)
 		s.mu.Unlock()
 	}()
@@ -177,7 +185,7 @@ func (s *cachedLyricSource) fetchCached(ctx context.Context, song *Song) ([]Lyri
 			states[k] = st
 		}
 		_ = s.writeCache(path, &lyricCacheFile{
-			Version: lyricCacheVersion, BVID: song.ID, Title: song.Title, Artist: song.Artist,
+			Version: lyricCacheVersion, BVID: song.ID, Page: page, Title: song.Title, Artist: song.Artist,
 			FetchedAt: now.Unix(), ExpiresAt: exp, Sources: states,
 		})
 		if lastErr == nil {
@@ -197,7 +205,7 @@ func (s *cachedLyricSource) fetchCached(ctx context.Context, song *Song) ([]Lyri
 		states[k] = st
 	}
 	cache := &lyricCacheFile{
-		Version: lyricCacheVersion, BVID: song.ID, Title: song.Title, Artist: song.Artist,
+		Version: lyricCacheVersion, BVID: song.ID, Page: page, Title: song.Title, Artist: song.Artist,
 		FetchedAt: now.Unix(), ExpiresAt: exp, Tracks: all, Sources: states,
 	}
 	if err := s.writeCache(path, cache); err != nil {
@@ -246,12 +254,15 @@ func cloneLyricTracks(in []LyricTrack) []LyricTrack {
 	return out
 }
 
-// InvalidateLyrics 删除某个 BV 号的歌词缓存（刷新歌词时调用）。
-func (s *cachedLyricSource) InvalidateLyrics(bvid string) error {
+// InvalidateLyrics 删除某个 BV 号指定分 P 的歌词缓存（刷新歌词时调用）。
+func (s *cachedLyricSource) InvalidateLyrics(bvid string, page int) error {
 	if s == nil || strings.TrimSpace(bvid) == "" {
 		return nil
 	}
-	err := os.Remove(lyricCachePath(s.dir, bvid))
+	if page <= 0 {
+		page = 1
+	}
+	err := os.Remove(lyricCachePath(s.dir, fmt.Sprintf("%s-p%d", bvid, page)))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

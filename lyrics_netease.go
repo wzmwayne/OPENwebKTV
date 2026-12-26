@@ -253,7 +253,7 @@ func extractArtistCandidate(s string) string {
 	return cand
 }
 
-var neQualityRe = regexp.MustCompile("(?i)hi[- ]?res|无损|高音质|超清|高清|修复|完整版|官方|纯享|动态歌词|歌词版|音质|4k|8k|1080p|720p|卡拉ok|ktv")
+var neQualityRe = regexp.MustCompile("(?i)hi[- ]?res|无损|高音质|超清|高清|修复|完整版|官方|原版|纯享|动态歌词|歌词版|音质|4k|8k|1080p|720p|卡拉ok|ktv")
 
 func cleanNeteaseKeyword(s string) string {
 	s = stripBracketGroups(s)
@@ -293,6 +293,11 @@ func buildNeteaseQuery(song *Song) (neQueryMeta, []string) {
 					keywords = append(keywords, first)
 				}
 			}
+		}
+	}
+	if part := songPagePart(song); part != "" {
+		if cleaned := cleanNeteaseKeyword(part); cleaned != "" {
+			keywords = append(keywords, cleaned)
 		}
 	}
 	seen := map[string]bool{}
@@ -451,7 +456,7 @@ func neRankSongs(songs []neSong, q neQueryMeta, songDurMs int64) []neCandidate {
 			if diff > 15000 {
 				continue
 			}
-			if q.artist == "" && artistRank > 0 && diff > 6000 {
+			if q.artist == "" && artistRank > 0 && diff > 15000 {
 				continue
 			}
 		} else if q.artist == "" && artistRank > 0 {

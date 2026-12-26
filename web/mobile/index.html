@@ -72,6 +72,9 @@
   .offset-buttons .mdst-button { flex: 1 1 0; min-width: 0; padding-left: 0.3rem; padding-right: 0.3rem; }
   .offset-note { font-size: var(--mdst-text-xs); color: var(--mdst-color-muted); }
   .detail-actions { display: flex; margin-top: var(--mdst-space-1); }
+  .page-selector { display: flex; align-items: center; gap: var(--mdst-space-2); margin-top: var(--mdst-space-3); }
+  .page-selector.hidden { display: none !important; }
+  .page-selector select { flex: 1; min-width: 0; }
   .detail-actions .mdst-button { width: 100%; }
   .playlist-item.current { background: var(--mdst-color-subtle); }
   .playlist-body { display: flex; align-items: flex-start; gap: var(--mdst-space-3); }
@@ -138,6 +141,10 @@
         <div class="mdst-card mdst-card--flush preview-card">
           <video id="previewVideo" class="preview-video" controls playsinline preload="metadata"></video>
           <div id="previewPlaceholder" class="preview-placeholder mdst-muted"></div>
+        </div>
+        <div id="pageSelector" class="page-selector hidden">
+          <span class="mdst-muted">分P</span>
+          <select id="pageSelect" class="mdst-input"></select>
         </div>
         <div class="section-head">
           <h2 class="section-title">歌词来源</h2>
@@ -215,6 +222,7 @@
   var previewVideoSong = '';
   var previewVideoUrl = '';
   var detailSongId = '';
+  var detailPage = 0;
   var draggingSeek = false;
   var dragTimer = 0;
   var toastTimer = 0;
@@ -411,10 +419,39 @@
     }
     $('searchRoot').classList.add('hidden');
     $('detailRoot').classList.remove('hidden');
-    if (detailSongId !== d.songId) offsetOpen = {};
+    var pageNo = Number(d.page) || 1;
+    if (detailSongId !== d.songId || detailPage !== pageNo) offsetOpen = {};
     detailSongId = d.songId;
+    detailPage = pageNo;
     $('detailTitle').textContent = d.title;
-    $('detailMeta').textContent = d.artist + ' · MV ' + fmtTime(d.durationMs);
+    var meta = d.artist + ' · MV ' + fmtTime(d.durationMs);
+    var pages = d.pages || [];
+    if (pages.length > 1) {
+      var curPage = null;
+      for (var pi = 0; pi < pages.length; pi++) if (Number(pages[pi].page) === pageNo) { curPage = pages[pi]; break; }
+      meta += ' · P' + pageNo + '/' + pages.length + (curPage && curPage.part ? ' ' + curPage.part : '');
+    }
+    $('detailMeta').textContent = meta;
+    var ps = $('pageSelector');
+    var sel = $('pageSelect');
+    if (pages.length > 1) {
+      ps.classList.remove('hidden');
+      var pkey = pages.map(function (p) { return p.page + ':' + (p.part || '') + ':' + p.durationMs; }).join('|');
+      if (sel.getAttribute('data-key') !== pkey) {
+        var ph = '';
+        for (var pj = 0; pj < pages.length; pj++) {
+          var pg = pages[pj];
+          ph += '<option value="' + pg.page + '">P' + pg.page + ' · ' + esc(pg.part || '') + ' · ' + fmtTime(pg.durationMs) + '</option>';
+        }
+        sel.innerHTML = ph;
+        sel.setAttribute('data-key', pkey);
+      }
+      if (String(sel.value) !== String(pageNo)) sel.value = String(pageNo);
+    } else {
+      ps.classList.add('hidden');
+      sel.innerHTML = '';
+      sel.removeAttribute('data-key');
+    }
     renderPreviewVideo(d);
 
     renderLyricOptions(d);
@@ -747,6 +784,10 @@
   $('addPlaylistBtn').addEventListener('click', function () {
     if (!detailSongId) return;
     send({ type: 'add_playlist', songId: detailSongId });
+  });
+  $('pageSelect').addEventListener('change', function () {
+    if (!detailSongId) return;
+    send({ type: 'select_page', songId: detailSongId, page: Number(this.value) });
   });
   $('lyricOptions').addEventListener('click', function (e) {
     if (!detailSongId) return;

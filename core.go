@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -50,6 +52,8 @@ type DetailView struct {
 	Title            string        `json:"title"`
 	Artist           string        `json:"artist"`
 	DurationMs       int64         `json:"durationMs"`
+	Page             int           `json:"page"`
+	Pages            []MVPage      `json:"pages,omitempty"`
 	Options          []LyricOption `json:"options"`
 	AutoID           string        `json:"autoId"`
 	SelectedTrackID  string        `json:"selectedTrackId"`
@@ -145,16 +149,19 @@ type ctlMsg struct {
 	Action     string `json:"action"`
 	PositionMs int64  `json:"positionMs"`
 	OffsetMs   int64  `json:"offsetMs"`
+	Page       int    `json:"page"`
 }
 
 type persistedSong struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	Artist      string `json:"artist"`
-	DurationMs  int64  `json:"durationMs"`
-	Source      string `json:"source"`
-	SearchQuery string `json:"searchQuery,omitempty"`
-	Cover       string `json:"cover,omitempty"`
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Artist      string   `json:"artist"`
+	DurationMs  int64    `json:"durationMs"`
+	Source      string   `json:"source"`
+	SearchQuery string   `json:"searchQuery,omitempty"`
+	Page        int      `json:"page,omitempty"`
+	Pages       []MVPage `json:"pages,omitempty"`
+	Cover       string   `json:"cover,omitempty"`
 }
 
 type persistState struct {
@@ -168,15 +175,17 @@ type persistState struct {
 }
 
 type Core struct {
-	mu         sync.Mutex
-	cfg        Config
-	cat        *Catalog
-	media      *Media
-	searchSrc  SearchSource
-	searchSeq  map[int]int64
-	lyricSrc   LyricSource
-	lyricState map[string]string
-	lyricAt    map[string]time.Time
+	mu            sync.Mutex
+	cfg           Config
+	cat           *Catalog
+	media         *Media
+	searchSrc     SearchSource
+	searchSeq     map[int]int64
+	lyricSrc      LyricSource
+	lyricState    map[string]string
+	lyricAt       map[string]time.Time
+	songInfoState map[string]string
+	songInfoAt    map[string]time.Time
 
 	nextCtlID    int
 	tokens       map[string]int
@@ -212,20 +221,22 @@ func NewCore(cfg Config) (*Core, error) {
 	lyricSrc := NewLyricSource(cfg)
 	cat := NewCatalogWithSource(lyricSrc)
 	c := &Core{
-		cfg:          cfg,
-		cat:          cat,
-		lyricSrc:     lyricSrc,
-		lyricState:   map[string]string{},
-		lyricAt:      map[string]time.Time{},
-		tokens:       map[string]int{},
-		lyricSel:     map[string]string{},
-		lyricOffsets: map[string]map[string]int64{},
-		ctls:         map[int]*Ctl{},
-		mvConns:      map[*wsClient]struct{}{},
-		curIdx:       -1,
-		status:       "idle",
-		nextCtlID:    1,
-		searchSeq:    map[int]int64{},
+		cfg:           cfg,
+		cat:           cat,
+		lyricSrc:      lyricSrc,
+		lyricState:    map[string]string{},
+		lyricAt:       map[string]time.Time{},
+		songInfoState: map[string]string{},
+		songInfoAt:    map[string]time.Time{},
+		tokens:        map[string]int{},
+		lyricSel:      map[string]string{},
+		lyricOffsets:  map[string]map[string]int64{},
+		ctls:          map[int]*Ctl{},
+		mvConns:       map[*wsClient]struct{}{},
+		curIdx:        -1,
+		status:        "idle",
+		nextCtlID:     1,
+		searchSeq:     map[int]int64{},
 	}
 	c.searchSrc = NewSearchSource(cfg, cat)
 	c.loadState()
@@ -271,7 +282,8 @@ func (c *Core) loadState() {
 		if ps.ID != "" {
 			c.cat.RegisterSong(&Song{
 				ID: ps.ID, Title: ps.Title, Artist: ps.Artist,
-				DurationMs: ps.DurationMs, Source: ps.Source, SearchQuery: ps.SearchQuery, Cover: ps.Cover,
+				DurationMs: ps.DurationMs, Source: ps.Source, SearchQuery: ps.SearchQuery,
+				Page: ps.Page, Pages: ps.Pages, Cover: ps.Cover,
 			})
 		}
 	}
@@ -328,7 +340,8 @@ func (c *Core) saveLocked() {
 		}
 		songs[id] = persistedSong{
 			ID: s.ID, Title: s.Title, Artist: s.Artist,
-			DurationMs: s.DurationMs, Source: s.Source, SearchQuery: s.SearchQuery, Cover: s.Cover,
+			DurationMs: s.DurationMs, Source: s.Source, SearchQuery: s.SearchQuery,
+			Page: s.Page, Pages: s.Pages, Cover: s.Cover,
 		}
 	}
 	st := persistState{
@@ -571,8 +584,14 @@ func (c *Core) composeContextAtLocked(idx int) ComposeContext {
 			next = s.Title
 		}
 	}
+	page := 0
+	if idx >= 0 && idx < len(c.playlist) {
+		if cur := c.cat.Get(c.playlist[idx]); cur != nil {
+			page = songPageNumber(cur)
+		}
+	}
 	return ComposeContext{
-		Key:  "idx:" + strings.Join(ids, ",") + "|next:" + next,
+		Key:  fmt.Sprintf("idx:%s|next:%s|p%d", strings.Join(ids, ","), next, page),
 		List: titles,
 		Next: next,
 	}
@@ -590,7 +609,7 @@ func (c *Core) composeContextForSongLocked(songID string) ComposeContext {
 			titles = append(titles, s.Title)
 		}
 	}
-	return ComposeContext{Key: "none|" + songID, List: titles, Next: ""}
+	return ComposeContext{Key: fmt.Sprintf("none|%s|p%d", songID, songPageNumber(c.cat.Get(songID))), List: titles, Next: ""}
 }
 
 func (c *Core) ensureFinalForSongLocked(song *Song) {
@@ -623,6 +642,188 @@ func (c *Core) ensureFinalAtLocked(idx int) {
 		return
 	}
 	c.media.EnsureFinal(song, tid, c.composeContextAtLocked(idx))
+}
+
+// ensureSongInfoAsyncLocked 获取 B 站视频分 P 信息（每个视频只拉一次；失败 30 秒后可重试）。
+func (c *Core) ensureSongInfoAsyncLocked(song *Song) {
+	if song == nil {
+		return
+	}
+	if song.Source != "bilibili" && song.Source != "" {
+		return
+	}
+	if len(song.Pages) > 0 {
+		c.songInfoState[song.ID] = "ready"
+		return
+	}
+	st := c.songInfoState[song.ID]
+	if st == "loading" {
+		return
+	}
+	if st == "error" {
+		if t, ok := c.songInfoAt[song.ID]; ok && time.Since(t) < 30*time.Second {
+			return
+		}
+	}
+	c.songInfoState[song.ID] = "loading"
+	c.songInfoAt[song.ID] = time.Now()
+	go c.loadSongInfo(song)
+}
+
+// songInfoReadyForComposeLocked 判断是否已拿到分 P 信息；未拿到时先异步获取，成片/取流会等待。
+func (c *Core) songInfoReadyForComposeLocked(song *Song) bool {
+	if song == nil {
+		return false
+	}
+	if song.Source != "bilibili" && song.Source != "" {
+		return true
+	}
+	if len(song.Pages) > 0 {
+		c.songInfoState[song.ID] = "ready"
+		return true
+	}
+	switch c.songInfoState[song.ID] {
+	case "", "loading":
+		c.ensureSongInfoAsyncLocked(song)
+		return false
+	case "error":
+		if t, ok := c.songInfoAt[song.ID]; ok && time.Since(t) < 30*time.Second {
+			return true
+		}
+		c.ensureSongInfoAsyncLocked(song)
+		return false
+	default:
+		return true
+	}
+}
+
+func (c *Core) loadSongInfo(song *Song) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	var info MVInfo
+	var err error
+	if c.media != nil {
+		if src, ok := c.media.mvSrc.(MVInfoSource); ok {
+			info, err = src.FetchMVInfo(ctx, song.ID)
+		} else {
+			err = errors.New("当前 MV 源不支持分P信息")
+		}
+	} else {
+		err = errors.New("媒体模块未就绪")
+	}
+	cancel()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.songInfoAt[song.ID] = time.Now()
+	if err != nil {
+		c.songInfoState[song.ID] = "error"
+		log.Printf("[owk] 获取分P信息失败 %s: %v", song.ID, err)
+		if song.Page <= 0 {
+			song.Page = 1
+		}
+	} else {
+		c.songInfoState[song.ID] = "ready"
+		c.applySongInfoLocked(song, info)
+	}
+	if c.media != nil {
+		c.media.EnsureRaw(song)
+	}
+	c.ensureLyricsAsyncLocked(song)
+	c.ensureTopLocked()
+	if c.curIdx >= 0 && c.curIdx < len(c.playlist) {
+		c.ensureFinalAtLocked(c.curIdx)
+	}
+	if c.inPlaylistLocked(song.ID) {
+		c.ensureFinalForSongLocked(song)
+	}
+	c.broadcastAllLocked()
+}
+
+func (c *Core) applySongInfoLocked(song *Song, info MVInfo) {
+	pages := append([]MVPage(nil), info.Pages...)
+	if len(pages) == 0 && info.DurationMs > 0 {
+		pages = []MVPage{{Page: 1, DurationMs: info.DurationMs}}
+	}
+	if len(pages) == 0 {
+		return
+	}
+	song.Pages = pages
+	if song.Page <= 0 || song.Page > len(pages) {
+		song.Page = 1
+	}
+	p := pages[song.Page-1]
+	oldDur := song.DurationMs
+	if p.DurationMs > 0 {
+		song.DurationMs = p.DurationMs
+	} else if info.DurationMs > 0 {
+		song.DurationMs = info.DurationMs
+	}
+	if oldDur != song.DurationMs && c.media != nil {
+		c.media.InvalidateFinal(song.ID)
+	}
+	c.updateResultDurationLocked(song.ID, song.DurationMs)
+}
+
+func (c *Core) updateResultDurationLocked(songID string, durMs int64) {
+	for _, ct := range c.ctls {
+		for i := range ct.State.Results {
+			if ct.State.Results[i].ID == songID {
+				ct.State.Results[i].DurationMs = durMs
+			}
+		}
+	}
+}
+
+// handleSelectPageLocked 切换 B 站分 P：更新时长、重取歌词并按新分 P 重新下载/合成。
+func (c *Core) handleSelectPageLocked(ctl *Ctl, songID string, page int) {
+	song := c.cat.Get(songID)
+	if song == nil {
+		c.sendNoticeLocked(ctl, "歌曲不存在", "error")
+		return
+	}
+	if len(song.Pages) == 0 {
+		c.sendNoticeLocked(ctl, "分P信息尚未加载", "error")
+		return
+	}
+	if page < 1 || page > len(song.Pages) {
+		c.sendNoticeLocked(ctl, "分P编号无效", "error")
+		return
+	}
+	if song.Page == page {
+		return
+	}
+	song.Page = page
+	if p := song.Pages[page-1]; p.DurationMs > 0 {
+		song.DurationMs = p.DurationMs
+	}
+	c.updateResultDurationLocked(song.ID, song.DurationMs)
+	for _, ct := range c.ctls {
+		if ct.State.DetailSong == song.ID {
+			ct.State.PreviewLyric = ""
+		}
+	}
+	delete(c.lyricSel, song.ID)
+	delete(c.lyricState, song.ID)
+	delete(c.lyricAt, song.ID)
+	song.Lyrics = nil
+	c.saveLocked()
+	if c.media != nil {
+		c.media.InvalidateFinal(song.ID)
+		c.media.EnsureRaw(song)
+	}
+	c.ensureLyricsAsyncLocked(song)
+	c.ensureTopLocked()
+	if c.curIdx >= 0 && c.curIdx < len(c.playlist) {
+		c.ensureFinalAtLocked(c.curIdx)
+	}
+	if c.inPlaylistLocked(song.ID) {
+		c.ensureFinalForSongLocked(song)
+	}
+	c.broadcastAllLocked()
+	text := fmt.Sprintf("已切换到 P%d", page)
+	if part := strings.TrimSpace(song.Pages[page-1].Part); part != "" {
+		text += "：" + part
+	}
+	c.sendNoticeLocked(ctl, text, "success")
 }
 
 // ensureLyricsAsyncLocked 启动异步歌词获取（同一 BV 只拉一次；失败 30 秒后可重试）。
@@ -685,6 +886,9 @@ func (c *Core) loadLyrics(song *Song) {
 // 真实歌曲无歌词时先异步拉歌词；未完成返回 false（成片等待），拉完/失败后才按无歌词合成。
 func (c *Core) prepareLyricsForComposeLocked(song *Song) bool {
 	if song == nil {
+		return false
+	}
+	if !c.songInfoReadyForComposeLocked(song) {
 		return false
 	}
 	if len(song.Lyrics) > 0 {
@@ -850,6 +1054,8 @@ func (c *Core) detailViewLocked(ctl *Ctl) *DetailView {
 		Title:            song.Title,
 		Artist:           song.Artist,
 		DurationMs:       song.DurationMs,
+		Page:             songPageNumber(song),
+		Pages:            song.Pages,
 		Options:          options,
 		SelectedTrackID:  selectedID,
 		SelectionSetting: c.lyricSel[song.ID],
@@ -1313,8 +1519,11 @@ func (c *Core) HandleCtlMsg(ctl *Ctl, m ctlMsg) {
 		}
 		ctl.State.DetailSong = song.ID
 		ctl.State.PreviewLyric = ""
-		c.media.EnsureRaw(song)
-		c.ensureLyricsAsyncLocked(song)
+		if c.songInfoReadyForComposeLocked(song) {
+			c.updateResultDurationLocked(song.ID, song.DurationMs)
+			c.media.EnsureRaw(song)
+			c.ensureLyricsAsyncLocked(song)
+		}
 		c.broadcastAllLocked()
 	case "close_song":
 		ctl.State.DetailSong = ""
@@ -1337,6 +1546,8 @@ func (c *Core) HandleCtlMsg(ctl *Ctl, m ctlMsg) {
 		c.handleRefreshLyricsLocked(ctl, m.SongID)
 	case "set_lyric_offset":
 		c.handleSetLyricOffsetLocked(ctl, m.SongID, m.SourceID, m.OffsetMs)
+	case "select_page":
+		c.handleSelectPageLocked(ctl, m.SongID, m.Page)
 	case "add_playlist":
 		c.handleAddPlaylistLocked(ctl, m.SongID)
 	case "remove_playlist":
@@ -1445,13 +1656,17 @@ func (c *Core) handleRefreshLyricsLocked(ctl *Ctl, songID string) {
 		c.sendNoticeLocked(ctl, "歌曲不存在", "error")
 		return
 	}
+	if !c.songInfoReadyForComposeLocked(song) {
+		c.sendNoticeLocked(ctl, "正在获取分P信息，请稍候…", "info")
+		return
+	}
 	if c.lyricState[song.ID] == "loading" {
 		c.sendNoticeLocked(ctl, "歌词正在获取中…", "info")
 		return
 	}
-	if inv, ok := c.lyricSrc.(interface{ InvalidateLyrics(string) error }); ok {
-		if err := inv.InvalidateLyrics(song.ID); err != nil {
-			log.Printf("[owk] 清除歌词缓存失败 %s: %v", song.ID, err)
+	if inv, ok := c.lyricSrc.(interface{ InvalidateLyrics(string, int) error }); ok {
+		if err := inv.InvalidateLyrics(song.ID, songPageNumber(song)); err != nil {
+			log.Printf("[owk] 清除歌词缓存失败 %s/P%d: %v", song.ID, songPageNumber(song), err)
 		}
 	}
 	c.lyricState[song.ID] = "loading"

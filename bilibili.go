@@ -368,6 +368,13 @@ func wbiEncode(s string) string {
 
 // ---------- 视频信息与取流 ----------
 
+type biliPage struct {
+	CID      int64  `json:"cid"`
+	Page     int    `json:"page"`
+	Part     string `json:"part"`
+	Duration int64  `json:"duration"`
+}
+
 type biliView struct {
 	BVID     string `json:"bvid"`
 	AID      int64  `json:"aid"`
@@ -377,10 +384,7 @@ type biliView struct {
 	Owner    struct {
 		Name string `json:"name"`
 	} `json:"owner"`
-	Pages []struct {
-		CID  int64 `json:"cid"`
-		Page int   `json:"page"`
-	} `json:"pages"`
+	Pages []biliPage `json:"pages"`
 }
 
 func (c *biliClient) fetchView(ctx context.Context, id string) (*biliView, error) {
@@ -687,6 +691,64 @@ type bilibiliMVSource struct {
 
 func (bilibiliMVSource) Name() string { return "bilibili" }
 
+// chooseBiliPageCID 选择指定分 P 的 cid；分 P 不存在时回退到 P1。
+func chooseBiliPageCID(view *biliView, wantPage int) int64 {
+	if view == nil {
+		return 0
+	}
+	if wantPage <= 0 {
+		wantPage = 1
+	}
+	if len(view.Pages) == 0 {
+		return view.CID
+	}
+	for i, pg := range view.Pages {
+		page := pg.Page
+		if page == 0 {
+			page = i + 1
+		}
+		if page == wantPage && pg.CID != 0 {
+			return pg.CID
+		}
+	}
+	for _, pg := range view.Pages {
+		if pg.CID != 0 {
+			return pg.CID
+		}
+	}
+	return view.CID
+}
+
+// FetchMVInfo 返回 B 站视频的分 P 列表与各分 P 时长。
+func (s bilibiliMVSource) FetchMVInfo(ctx context.Context, bvid string) (MVInfo, error) {
+	client := s.client
+	if client == nil {
+		client = newBiliClient(s.cfg)
+	}
+	apiCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	view, err := client.fetchView(apiCtx, bvid)
+	if err != nil {
+		return MVInfo{}, fmt.Errorf("B站视频信息获取失败: %w", err)
+	}
+	info := MVInfo{DurationMs: view.Duration * 1000}
+	for i, pg := range view.Pages {
+		page := pg.Page
+		if page == 0 {
+			page = i + 1
+		}
+		dur := pg.Duration * 1000
+		if dur <= 0 {
+			dur = info.DurationMs
+		}
+		info.Pages = append(info.Pages, MVPage{Page: page, CID: pg.CID, Part: strings.TrimSpace(pg.Part), DurationMs: dur})
+	}
+	if len(info.Pages) == 0 && view.CID != 0 {
+		info.Pages = []MVPage{{Page: 1, CID: view.CID, DurationMs: info.DurationMs}}
+	}
+	return info, nil
+}
+
 func (s bilibiliMVSource) FetchMV(ctx context.Context, song *Song, outPath string, progress func(MVProgress)) error {
 	report := func(stage string, pct int) {
 		if progress != nil {
@@ -713,13 +775,7 @@ func (s bilibiliMVSource) FetchMV(ctx context.Context, song *Song, outPath strin
 	if err != nil {
 		return fmt.Errorf("B站视频信息获取失败: %w", err)
 	}
-	cid := view.CID
-	for _, pg := range view.Pages {
-		if pg.CID != 0 {
-			cid = pg.CID
-			break
-		}
-	}
+	cid := chooseBiliPageCID(view, songPageNumber(song))
 	if cid == 0 {
 		return errors.New("B站视频信息缺少 cid")
 	}

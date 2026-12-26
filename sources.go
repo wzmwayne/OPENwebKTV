@@ -20,6 +20,37 @@ type MVSource interface {
 	FetchMV(ctx context.Context, song *Song, outPath string, progress func(MVProgress)) error
 }
 
+// songPagePart 返回当前选中分 P 的标题（用于歌词搜索关键词）。
+func songPagePart(song *Song) string {
+	if song == nil || len(song.Pages) == 0 {
+		return ""
+	}
+	page := songPageNumber(song)
+	if page < 1 || page > len(song.Pages) {
+		return ""
+	}
+	return strings.TrimSpace(song.Pages[page-1].Part)
+}
+
+// MVPage 是 B 站多 P 视频的一个分 P。
+type MVPage struct {
+	Page       int    `json:"page"`
+	CID        int64  `json:"cid,omitempty"`
+	Part       string `json:"part,omitempty"`
+	DurationMs int64  `json:"durationMs"`
+}
+
+// MVInfo 是原始 MV 的分 P 元信息。
+type MVInfo struct {
+	DurationMs int64    `json:"durationMs"`
+	Pages      []MVPage `json:"pages,omitempty"`
+}
+
+// MVInfoSource 可选接口：获取视频分 P 元信息，用于分 P 选择与时长修正。
+type MVInfoSource interface {
+	FetchMVInfo(ctx context.Context, bvid string) (MVInfo, error)
+}
+
 // LyricSource 是歌词来源发现器：返回一首歌的全部候选歌词来源（每个来源一个 track）。
 type LyricSource interface {
 	Name() string
