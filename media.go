@@ -79,6 +79,11 @@ type Media struct {
 }
 
 func NewMedia(cfg Config, cat *Catalog, notify func(string)) (*Media, error) {
+	if !filepath.IsAbs(cfg.DataDir) {
+		if abs, err := filepath.Abs(cfg.DataDir); err == nil {
+			cfg.DataDir = abs
+		}
+	}
 	mvDir, finalDir, assetsDir, tmpDir := cfg.Dirs()
 	for _, d := range []string{mvDir, finalDir, assetsDir, tmpDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {

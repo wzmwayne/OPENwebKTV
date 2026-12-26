@@ -168,6 +168,11 @@ type Core struct {
 }
 
 func NewCore(cfg Config) (*Core, error) {
+	if !filepath.IsAbs(cfg.DataDir) {
+		if abs, err := filepath.Abs(cfg.DataDir); err == nil {
+			cfg.DataDir = abs
+		}
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
 		return nil, err
 	}

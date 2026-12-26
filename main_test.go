@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -181,6 +183,26 @@ func TestDemoWordsUseSegmentation(t *testing.T) {
 	}
 	if line.Start < 5000 {
 		t.Fatalf("demo lyrics should start after 5s lead-in, got %dms", line.Start)
+	}
+}
+
+func TestRelativeDataDirBecomesAbsolute(t *testing.T) {
+	oldwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(oldwd)
+	cat := NewCatalog()
+	m, err := NewMedia(Config{DataDir: "rel-data", PublicURL: "http://127.0.0.1:6780", FFmpeg: "ffmpeg", FFprobe: "ffprobe", Width: 1280, Height: 720, FPS: 30, IntroMs: 2000, OutroMs: 2000, LeadInMs: 5000}, cat, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(m.tmpDir) || !filepath.IsAbs(m.mvDir) || !filepath.IsAbs(m.qrPath) {
+		t.Fatalf("media paths should be absolute: tmp=%q mv=%q qr=%q", m.tmpDir, m.mvDir, m.qrPath)
 	}
 }
 
