@@ -6,7 +6,7 @@
 
 > **许可证与内容声明**
 > 本项目源代码以 AGPL-3.0 授权。运行中获取的视频、歌词等第三方内容版权归原作者所有。
-> 本项目不对外托管或分发上述内容。合成输出仅供个人/局域网非商业使用，禁止倒卖。
+> 本项目不对外托管或分发上述内容，不提供、也不会提供公网 demo、在线演示或官方托管服务。合成输出仅供个人/局域网非商业使用，禁止倒卖。
 > 详见 [DISCLAIMER.md](DISCLAIMER.md)、[EULA.md](EULA.md) 与 [NOTICE](NOTICE)；页面内可查看 `/legal`。
 
 ## 运行
@@ -17,7 +17,7 @@
 - ffmpeg / ffprobe 7.x（含 libx264、aac、libass）；若位于程序同目录的 `bin/ffmpeg`、`bin/ffprobe`，程序会优先使用；否则再查找 `PATH` 中的同名命令
 - 中文字体（默认查找 Noto Sans CJK，可用 `OWK_FONT_FILE` 指定）
 
-本项目不主动分发预编译发行版，请自行构建。默认构建会关闭 cgo，生成静态 Go 可执行文件：
+本项目不提供、也不会提供公网 demo、在线演示或官方托管服务，也不主动分发预编译发行版，请自行构建。默认构建会关闭 cgo，生成静态 Go 可执行文件：
 
 ```bash
 CGO_ENABLED=0 go build -trimpath -o owk .
@@ -161,7 +161,7 @@ data/          运行时生成（被 .gitignore 忽略）
 
 - 源代码许可证：[GNU AGPL-3.0](LICENSE)；完整免责声明见 [DISCLAIMER.md](DISCLAIMER.md)，使用条款见 [EULA.md](EULA.md)，第三方声明见 [NOTICE](NOTICE)。
 - 页面内法律入口：`/legal`；MV 空闲页展示源码地址与运行时内容版权声明。
-- 本项目不主动分发预编译发行版；用户自行构建时，源代码许可按 AGPL-3.0 执行。
+- 本项目不主动分发预编译发行版，也不提供、也不会提供公网 demo、在线演示或官方托管服务；用户自行构建时，源代码许可按 AGPL-3.0 执行。
 - 通过 AGPL-3.0 网络交互提供源码的合规入口：https://github.com/wzmwayne/OPENwebKTV
 
 ## 说明
