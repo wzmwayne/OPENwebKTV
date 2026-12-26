@@ -568,3 +568,31 @@ func TestBuildASSKeepsLineInGap(t *testing.T) {
 		t.Fatalf("last line hold missing: %s", ass)
 	}
 }
+
+func TestNoLyricsSelection(t *testing.T) {
+	cfg := testConfig(t)
+	core, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTestSongs(core)
+	song := core.cat.Get("test-01")
+	song.Pages = []MVPage{{Page: 1, Part: "test", DurationMs: song.DurationMs}}
+	song.Page = 1
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	core.lyricSel[song.ID] = noLyricsTrackID
+	if got := core.desiredTrackIDLocked(song); got != noLyricsTrackID {
+		t.Fatalf("no-lyrics desired = %q, want %q", got, noLyricsTrackID)
+	}
+	tr, _ := core.resolveTrackLocked(song)
+	if tr != nil {
+		t.Fatalf("no-lyrics should resolve nil track, got %+v", tr)
+	}
+	// 即使歌词仍在加载，选择无歌词后也应允许直接合成无歌词成片
+	song.Lyrics = nil
+	core.lyricState[song.ID] = "loading"
+	if !core.prepareLyricsForComposeLocked(song) {
+		t.Fatalf("no-lyrics selection should not wait for lyric loading")
+	}
+}

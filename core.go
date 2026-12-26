@@ -580,6 +580,9 @@ func (c *Core) resolveTrackLocked(song *Song) (*LyricTrack, []rankedTrack) {
 	}
 	ranked := rankLyrics(song)
 	if sel := c.lyricSel[song.ID]; sel != "" {
+		if sel == noLyricsTrackID {
+			return nil, ranked
+		}
 		for _, r := range ranked {
 			if r.Track.ID == sel {
 				return r.Track, ranked
@@ -940,6 +943,9 @@ func (c *Core) prepareLyricsForComposeLocked(song *Song) bool {
 	if !c.songInfoReadyForComposeLocked(song) {
 		return false
 	}
+	if c.lyricSel[song.ID] == noLyricsTrackID {
+		return true
+	}
 	if len(song.Lyrics) > 0 {
 		return true
 	}
@@ -1064,8 +1070,13 @@ func (c *Core) detailViewLocked(ctl *Ctl) *DetailView {
 	selectedID := ""
 	if tr != nil {
 		selectedID = tr.ID
+	} else if c.lyricSel[song.ID] == noLyricsTrackID {
+		selectedID = noLyricsTrackID
 	}
 	previewID := selectedID
+	if selectedID == noLyricsTrackID {
+		previewID = ""
+	}
 	if ctl.State.PreviewLyric != "" && song.Track(ctl.State.PreviewLyric) != nil {
 		previewID = ctl.State.PreviewLyric
 	}
@@ -1759,7 +1770,7 @@ func (c *Core) handleSelectLyricLocked(ctl *Ctl, songID, sourceID string) {
 		c.sendNoticeLocked(ctl, "歌曲不存在", "error")
 		return
 	}
-	if sourceID != "" && song.Track(sourceID) == nil {
+	if sourceID != "" && sourceID != noLyricsTrackID && song.Track(sourceID) == nil {
 		c.sendNoticeLocked(ctl, "歌词来源不存在", "error")
 		return
 	}
@@ -1778,7 +1789,9 @@ func (c *Core) handleSelectLyricLocked(ctl *Ctl, songID, sourceID string) {
 	c.ensureTopLocked()
 	c.broadcastAllLocked()
 	text := "已恢复自动选择歌词"
-	if sourceID != "" {
+	if sourceID == noLyricsTrackID {
+		text = "已选择：无歌词（不显示歌词）"
+	} else if sourceID != "" {
 		if tr := song.Track(sourceID); tr != nil {
 			text = "已选择歌词来源：" + tr.Source
 		}

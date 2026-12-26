@@ -153,6 +153,7 @@
           <div class="section-actions">
             <button id="refreshLyricsBtn" type="button" class="mdst-button mdst-button--sm">刷新</button>
             <button id="autoBtn" type="button" class="mdst-button mdst-button--sm">自动选择最优</button>
+            <button id="noLyricsBtn" type="button" class="mdst-button mdst-button--sm">无歌词</button>
           </div>
         </div>
         <div id="lyricOptions" class="option-list"></div>
@@ -463,6 +464,11 @@
     var autoActive = d.selectionSetting === '';
     autoBtn.classList.toggle('mdst-button--solid', autoActive);
     autoBtn.textContent = autoActive ? '自动选择最优（当前）' : '自动选择最优';
+    var noBtn = $('noLyricsBtn');
+    var noSel = d.selectionSetting === '__none__';
+    noBtn.disabled = noSel;
+    noBtn.classList.toggle('mdst-button--solid', noSel);
+    noBtn.textContent = noSel ? '无歌词（当前）' : '无歌词';
     var addBtn = $('addPlaylistBtn');
     addBtn.disabled = !!d.inPlaylist;
     addBtn.textContent = d.inPlaylist ? '已在播放列表中' : '加入播放列表';
@@ -578,6 +584,7 @@
     if (!d.options || !d.options.length) {
       var msg = '暂无可用歌词来源';
       if (d.lyricStatus === 'loading' || d.lyricStatus === 'idle') msg = '歌词获取中…';
+      else if (d.selectionSetting === '__none__') msg = '已选择无歌词（不显示歌词）';
       else if (d.lyricStatus === 'error') msg = '歌词获取失败（将按无歌词播放）';
       else if (d.lyricStatus === 'empty') msg = '未找到匹配歌词（将按无歌词播放）';
       box.innerHTML = '<div class="empty-state mdst-muted">' + msg + '</div>';
@@ -794,6 +801,10 @@
   $('refreshLyricsBtn').addEventListener('click', function () {
     if (!detailSongId) return;
     send({ type: 'refresh_lyrics', songId: detailSongId });
+  });
+  $('noLyricsBtn').addEventListener('click', function () {
+    if (!detailSongId) return;
+    send({ type: 'select_lyric', songId: detailSongId, sourceId: '__none__' });
   });
   $('addPlaylistBtn').addEventListener('click', function () {
     if (!detailSongId) return;
