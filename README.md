@@ -38,10 +38,9 @@ go build -o owk . && ./owk
 | `OWK_ASS_FONT` | `Noto Sans CJK SC` | 歌词 ASS 字体名 |
 | `OWK_WIDTH` / `OWK_HEIGHT` / `OWK_FPS` | `1280` / `720` / `30` | 成片规格（其他尺寸的 MV 会等比缩放并居中补黑边到 720p） |
 | `OWK_INTRO_SEC` / `OWK_OUTRO_SEC` | `2` / `2` | 片头片尾时长（秒） |
-| `OWK_LEADIN_SEC` | `5` | 每首歌开头“预备唱”提示时长（秒，带逐点高亮点） |
-| `OWK_MV_SOURCE` | `bilibili` | MV 源：`bilibili` = B 站免登录 720P 解析（DASH 选择 ≤720P、H.264 优先，非签名接口失败回退 WBI）；`demo` = ffmpeg 占位视频 |
-| `OWK_SEARCH_SOURCE` | 随 MV 源 | 搜索源：`bilibili`（B 站搜索接口，非签名失败回退 WBI）或 `demo`；未设置时 MV 源为 demo 则 demo，否则 bilibili |
-| `OWK_LYRIC_SOURCE` | `netease` | 歌词源：`netease`（默认聚合：演示曲库用 demo 词；真实 B 站歌曲按 BV 缓存后查网易云 YRC/LRC、LRCLIB、酷狗 KRC，网易云无逐字时补 AMLL TTML）、`demo`、`none` |
+| `OWK_MV_SOURCE` | `bilibili` | 当前仅支持 `bilibili`（B 站免登录 720P 解析：DASH 选择 ≤720P、H.264 优先，非签名接口失败回退 WBI） |
+| `OWK_SEARCH_SOURCE` | `bilibili` | 当前仅支持 `bilibili`（B 站搜索接口，非签名失败回退 WBI） |
+| `OWK_LYRIC_SOURCE` | `netease` | `netease`（默认聚合：按 BV 缓存后查网易云 YRC/LRC、LRCLIB、酷狗 KRC，网易云无逐字时补 AMLL TTML）或 `none` |
 
 ## 架构
 
@@ -50,7 +49,7 @@ go build -o owk . && ./owk
 浏览器 控制端 × N <--WS /ws/mobile-->  │
                                     ├─ Core：播放列表/当前播放/PlayerView/每个控制端的 CtlState
                                     ├─ Media：ffmpeg 预处理与合成队列（并发 2）
-                                    ├─ catalog：演示歌曲/歌词源/排序
+                                    ├─ catalog：歌曲目录/歌词源/排序
                                     └─ data/state.json（持久化） + data/media/（成品视频）
 ```
 
@@ -70,7 +69,7 @@ go build -o owk . && ./owk
 - 每个控制端通过独立 WebSocket 长连接（`/ws/mobile`）接收服务端下发的完整状态；**页面本身不维护应用状态机**：Tab、搜索词、结果、打开的歌曲、歌词预览选择、播放控制全部是发事件给服务端，由服务端更新状态再推送回来。
 - 三个 Tab：
   - **搜索**：搜索栏实时搜索（默认走 B 站搜索，服务端异步请求，搜索中会显示状态）；空查询显示点过的歌曲/历史。**“点过”= 本地真实存在已合成的成片缓存**（打开详情不再算点过）；“点过”的歌曲会在匹配结果中置顶（最近合成在前），点击置顶卡片直接加入播放队列，点“详情”进入歌曲页。真实 B 站结果只有元信息（标题/UP 主/时长），点开详情后由服务端下载 720P 原始 MV。
-  - **歌曲详情**：上方是 MV 预览（原始 MV，本地播放，处理中显示下载百分比）；下方每个歌词来源都有独立卡片，卡片内直接显示该来源解析后的动态滚动歌词（**焦点行交替**：偶数行焦点左上、奇数行焦点右下，下一句显示在另一侧；焦点与下一句**同字号**，当前约 3rem；逐词高亮跟随上方 MV 时间轴），所有来源同时显示便于直接对比；一个来源可匹配出多首候选歌词，各自成卡片；每张卡片可“使用此歌词”（全局生效），也可“自动选择最优”，**刷新按钮位于“自动选择最优”左侧**，用于清除该 BV 歌词缓存并重新获取（成功后强制重合成）。
+  - **歌曲详情**：上方是 MV 预览（原始 MV，本地播放，处理中显示下载百分比）；下方每个歌词来源都有独立卡片，卡片内直接显示该来源解析后的动态滚动歌词（**焦点行交替**：偶数行焦点左上、奇数行焦点右下，下一句显示在另一侧；焦点与下一句**同字号**，预览使用正常字号（1rem）；逐词高亮跟随上方 MV 时间轴），所有来源同时显示便于直接对比；一个来源可匹配出多首候选歌词，各自成卡片；每张卡片可“使用此歌词”（全局生效）、点击“手动调整”展开该来源的前/后偏移控制（滑块 ±20s，步进 0.1s；-0.5s / -0.1s / +0.1s / +0.5s 高精度按钮），也可“自动选择最优”；**刷新按钮位于“自动选择最优”左侧**，用于清除该 BV 歌词缓存并重新获取（成功后强制重合成）。
   - **播放列表**：展示队列、当前播放项、每首歌的预处理状态（排队中/获取歌词/下载/合成等阶段 + **进度条与百分比**），可播放/移除/清空。**当前歌曲在播放结束或被切歌（下一首/上一首/点击其他歌）时会自动从播放列表移除**（重播当前歌不移除）。
   - **控制**：当前歌曲、进度条（可拖动 seek，时间轴是包含片头片尾的成片时间轴）、上一首/播放暂停/下一首；**准备中时显示阶段与进度条**；MV 未连接或等待按键时会有提示；MV 端离线会通知所有控制端并在页面顶部持续提示。
 
@@ -86,16 +85,20 @@ go build -o owk . && ./owk
 
 默认使用自动最优；控制端选择某个来源后按歌曲全局保存，所有控制端/成片共享，并立刻使该歌曲的成片失效并重新合成（若正在播放这首歌，新成片就绪后会按当前位置热加载）。
 
-演示曲库里每首歌有三个来源：A 逐字对齐（最优）、C 逐字带偏移（时差 3s）、B 逐行对齐。
-- **自动分词**：没有逐字时间轴的歌词行会经过 `SegmentText` 自动分词（内置常用词词典 + 最少词数动态规划，最长词优先；未命中的字自动退化为单字），再按字数比例分配逐词时长。演示歌词的逐词来源即由该分词生成，例如“星光 / 洒落 / 在 / 这片 / 海面”。
-- **预备唱**：每首歌的成片与预览在最开头插入可配置时长（默认 5 秒）的“预备唱 · · · · ·”提示行，5 个点按时间逐点高亮；演示歌词的正常句子从 5 秒后开始。**若第一句歌词在预备唱结束之前就开始，则自动跳过预备唱**，避免与歌词重叠。
+- **自动分词**：没有逐字时间轴的歌词行会经过 `SegmentText` 自动分词（内置常用词词典 + 最少词数动态规划，最长词优先；未命中的字自动退化为单字），再按字数比例分配逐词时长。
+- **手动偏移**：每个歌词来源可单独点击“手动调整”：
+  - 滑块范围 `-20s ~ +20s`，步进 `0.1s`；
+  - 高精度按钮 `-0.5s` / `-0.1s` / `+0.1s` / `+0.5s`；
+  - 正值延后歌词、负值提前歌词，叠加在该来源原始 `offsetMs` 上，按歌曲 + 来源保存到 `data/state.json` 的 `lyricOffsets`；
+  - 只影响该来源：预览立即按新时间显示；如果它是当前使用/自动最优来源，或调整后自动选择发生变化，会立即使成片失效并重新合成。
+- **时差说明**：卡片上的时差 = `|视频时长 - 歌词结束时间|`。大时差通常不是计算错误，而是视频本身是串烧/循环/加长版；例如 `Shed A Light` 的视频为 54:11，匹配到的歌词约 4:09，时差约 3002 秒。时差超过 60 秒时卡片会同时显示视频时长，方便识别。
 
 ### 预处理与合成
 
 - 播放列表变化时，自动预处理**前 3 首**（`ensureTopLocked`）：生成/下载原始 MV -> 生成 ASS 歌词字幕 -> 合成（缩放居中 720p + 放大歌词烧录 + 半透明二维码）-> 动态生成片头/片尾 -> 拼接 -> 产出 `data/media/final/<songId>.mp4`。并发上限 2，阶段与**真实进度**（下载字节进度、ffmpeg 合成进度、片头片尾/拼接进度，合并为 0-100%）实时推送到控制端；控制端控制页与播放列表均显示进度条，详情页 MV 占位显示下载百分比。
 - **动态片头/片尾**：各 2 秒（`OWK_INTRO_SEC` / `OWK_OUTRO_SEC`，默认 2），都由 ffmpeg 按当前歌曲与播放列表上下文生成：片头显示“当前播放”歌名 + 播放列表前 5 首；片尾显示“即将播放 <下一首>”或“无下一首”+ 播放列表前 5 首；两者右上角都带半透明二维码（透明度 0.6）。播放列表上下文（从前歌曲开始的前 5 首 + 下一首）会进入成片缓存键，变化时自动重合成；正常顺序播放时前一首先移除不会使下一首已预合成的上下文失效。
-- 打开搜索详情时按需获取原始 MV（`data/media/mv/<songId>.mp4`）作为手机端上方预览（不经过任何成片合成、无片头片尾/歌词/二维码）：demo 歌曲用 ffmpeg 占位生成，B 站歌曲（bvid）走免登录 720P 解析下载并 ffmpeg 混流音视频。
-- 真实 B 站歌曲在详情打开/加入队列/起播时异步获取歌词（网易云为主力），播放列表预处理会等歌词获取完成后再合成；若最终无歌词（未匹配/失败/纯音乐），使用内部哨兵 `__none__` 合成：MV 正常烧录二维码/片头片尾，但不烧录歌词、不显示预备唱。
+- 打开搜索详情时按需获取原始 MV（`data/media/mv/<songId>.mp4`）作为手机端上方预览（不经过任何成片合成、无片头片尾/歌词/二维码）：B 站歌曲（bvid）走免登录 720P 解析下载并 ffmpeg 混流音视频。
+- B 站歌曲在详情打开/加入队列/起播时异步获取歌词（多来源聚合），播放列表预处理会等歌词获取完成后再合成；若最终无歌词（未匹配/失败/纯音乐），使用内部哨兵 `__none__` 合成：MV 正常烧录二维码/片头片尾，但不烧录歌词。
 - **网易云歌词**（[lyrics_netease.go](/home/wayne/date/OPENwebKTV/lyrics_netease.go)）：从 B 站标题提取歌名/歌手（`《歌名》- 歌手` 等；无书名号时用标题包含匹配 + 时长匹配），过滤翻唱/伴奏/Live/Remix/粤语版等版本与作词作曲/版权等制作信息行，支持 YRC 逐字 + LRC 逐行两种来源同时入候选；**同一来源匹配到的多首候选歌曲都分别保留为独立卡片**（来源名带歌名/艺人，`Priority` 按匹配度排序）。API 为 `music.163.com/api/cloudsearch/pc`（回退 `api/search/get/web`）与 `api/song/lyric/v1`（回退 `api/song/lyric`），仅需 Referer 无需登录。
 - **无匹配时的兜底搜索**：先按正常标题/歌手搜索；仍无结果时提取标题中被 `《》`、`〈〉`、`<>`、`「」`、`『』`、`“”`、`‘’`、`""`、`''` 包裹的名称**逐个搜索**（此阶段放宽艺人/时长/版本限制，允许出现翻唱/多版本候选并分别成卡片）；若还没有，则使用用户当时的搜索词（`Song.SearchQuery`，随歌曲持久化）搜索。
 - **其他歌词源**：`LRCLIB`（`lrclib.net/api/search`，行级同步歌词，免费无 Key，按歌词文本去重后多候选成卡片）；`AMLL TTML DB`（镜像 `amll-ttml-db.stevexmh.net/ncm/<neteaseId>`，当网易云候选只有 LRC 逐行时补充逐字 TTML 卡片，4 秒超时不影响主流程）。**酷狗 KRC**（[lyrics_kugou.go](/home/wayne/date/OPENwebKTV/lyrics_kugou.go)）：`mobilecdn.kugou.com` 搜索歌曲 hash → `lyrics.kugou.com/search` + `/download` 获取 KRC，XOR+zlib 解密后按逐字时间轴解析，最多返回 3 个候选歌曲的卡片。QQ 音乐 QRC 仍待接入（需要专用 3DES 解密）。
@@ -117,13 +120,11 @@ lyrics_kugou.go   酷狗 KRC 歌词来源（XOR+zlib 解密，逐字）
 lyrics_amll.go    AMLL TTML DB 逐字补充与 TTML 解析
 lyrics_cache.go   按 B 站 BV 号的歌词磁盘缓存与来源聚合
 ffmpeg_progress.go ffmpeg -progress 解析与下载/合成进度辅助
-model.go       Word / LyricLine / LyricTrack / Song、歌词排序/对齐/预备唱
+model.go       Word / LyricLine / LyricTrack / Song、歌词排序/对齐
 segment.go     自动分词（词典 + DP）
-catalog.go     歌曲目录、搜索、演示歌词生成
+catalog.go     歌曲目录、动态注册
 sources.go     MVSource / LyricSource 接口与注册工厂（接入真实源）
-demo_mv.go     演示 MV 源（ffmpeg 占位视频）
-demo_lyrics.go 演示歌词源
-ass.go         ASS 字幕生成（左右两行、逐词 karaoke、预备唱）
+ass.go         ASS 字幕生成（左右两行、交替焦点、逐词 karaoke）
 media.go       ffmpeg 成片合成、原始 MV 缓存、二维码与任务队列
 intro_outro.go 动态片头/片尾卡片生成（歌曲名/队列前5首/二维码）
 core.go        全局状态机、控制端状态、播放控制、持久化、广播
@@ -137,7 +138,7 @@ data/          运行时生成（被 .gitignore 忽略）
 
 - `data/state.json`：控制端 Cookie->编号、播放列表、每首歌的歌词选择、**合成过成片的点过历史**（置顶用，启动时会按本地成片缓存校验）、引用的真实歌曲元信息（B 站 bvid 的标题/UP 主/时长/**搜索词**等，重启后播放列表仍可解析）。
 - `data/lyrics/<bvid>.json`：按 BV 号缓存的歌词候选与来源状态（网易云等）。
-- `data/media/mv/<id>.mp4`：原始演示 MV 缓存；`final/<id>.mp4 + <id>.json`：成片及 sidecar（歌词来源 ID、合成上下文 key、时长），重启后已合成且歌词来源仍匹配的成片直接复用。
+- `data/media/mv/<id>.mp4`：原始 MV 缓存（B 站）；`final/<id>.mp4 + <id>.json`：成片及 sidecar（歌词来源 ID、合成上下文 key、时长），重启后已合成且歌词来源仍匹配的成片直接复用。
 - 重启后播放器回到 idle（播放列表和状态保留），控制端编号/Cookie 不变。
 - 服务端无鉴权（局域网信任模型）；如需公网暴露请自行加反向代理与访问控制。
 
@@ -152,7 +153,7 @@ data/          运行时生成（被 .gitignore 忽略）
 ```go
 type MVSource interface {
     Name() string
-    FetchMV(ctx context.Context, song *Song, outPath string) error
+    FetchMV(ctx context.Context, song *Song, outPath string, progress func(MVProgress)) error
 }
 type LyricSource interface {
     Name() string
@@ -160,14 +161,13 @@ type LyricSource interface {
 }
 ```
 
-- `MVSource.FetchMV`：把歌曲原始 MV（不含歌词/二维码/片头片尾）写入 `outPath`，媒体模块负责缓存与后续合成。当前 `demo` 用 ffmpeg 生成彩屏+音调占位 MV。
+- `MVSource.FetchMV`：把歌曲原始 MV（不含歌词/二维码/片头片尾）写入 `outPath` 并可汇报下载/生成进度，媒体模块负责缓存与后续合成。当前实现为 B 站（`bilibili.go`）。
 - `LyricSource.FetchLyrics`：返回该歌曲的全部候选歌词来源（含逐行/逐字时间轴、偏移）；缺失逐字时由 `SegmentText` 自动分词并分配时长，排序/自动选择/全局选择逻辑不变。
 - 注册位置：`NewMVSource(cfg)` / `NewSearchSource(cfg, cat)` / `NewLyricSource(cfg)`（`sources.go`）；环境变量 `OWK_MV_SOURCE`、`OWK_SEARCH_SOURCE`、`OWK_LYRIC_SOURCE` 选择具体源。
 - **已接入的 B 站实现**（`bilibili.go`，参考 `~/date/vidlink/internal/extract/bilibili`）：
   - 搜索：`x/web-interface/search/type`（非签名，风控/失败自动回退 `x/web-interface/wbi/search/type` + WBI 签名）；
   - MV：`x/web-interface/view` 取 cid → `x/player/playurl?qn=64&fnval=4048&try_look=1`（非签名，失败回退 WBI）；从 DASH 中只选 `高度 ≤720P` 的视频流（同高度 H.264 优先、再按码率），选最佳音频，下载后 ffmpeg `-c copy` 混流为 MP4；未配置任何 Cookie；
   - WBI 密钥来自 `x/web-interface/nav`（匿名也可获取 `wbi_img`），带 6 小时内存缓存；
-  - 搜索/原始 MV 结果按歌曲 `Source` 字段路由，旧 demo 歌曲与 B 站歌曲可在同一列表共存。
 - **已接入的额外歌词源**：
   - LRCLIB（开放 API，行级 `syncedLyrics`，免费无 Key）；
   - AMLL TTML DB（按网易云 ID 取逐字 TTML，当前使用社区镜像，网易云无逐字时补充）；

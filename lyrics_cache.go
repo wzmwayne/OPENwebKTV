@@ -69,7 +69,7 @@ func lyricCachePath(dir, bvid string) string {
 	return filepath.Join(dir, safe+".json")
 }
 
-// newCachedNeteaseLyricSource 构造“以网易云为主力”的歌词源（演示曲库仍用 demo 词，B 站歌曲按 BV 缓存）。
+// newCachedNeteaseLyricSource 构造“以网易云为主力”的多来源歌词源（按 BV 缓存）。
 func newCachedNeteaseLyricSource(cfg Config) *cachedLyricSource {
 	dir := filepath.Join(cfg.DataDir, "lyrics")
 	if !filepath.IsAbs(dir) {
@@ -93,9 +93,6 @@ func (s *cachedLyricSource) Name() string { return "netease" }
 func (s *cachedLyricSource) FetchLyrics(ctx context.Context, song *Song) ([]LyricTrack, error) {
 	if song == nil {
 		return nil, nil
-	}
-	if song.Source == "demo" || strings.HasPrefix(song.ID, "demo-") {
-		return demoLyricSource{}.FetchLyrics(ctx, song)
 	}
 	if strings.TrimSpace(song.ID) == "" {
 		return nil, nil

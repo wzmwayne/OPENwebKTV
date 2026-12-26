@@ -21,7 +21,6 @@ type Config struct {
 	FPS          int
 	IntroMs      int64
 	OutroMs      int64
-	LeadInMs     int64
 	MVSource     string
 	LyricSource  string
 	SearchSource string
@@ -31,14 +30,7 @@ func LoadConfig() Config {
 	addr := envOr("OWK_ADDR", ":6780")
 	dataDir := envOr("OWK_DATA", "data")
 	mvSource := envOr("OWK_MV_SOURCE", "bilibili")
-	searchSource := os.Getenv("OWK_SEARCH_SOURCE")
-	if searchSource == "" {
-		if strings.EqualFold(mvSource, "demo") {
-			searchSource = "demo"
-		} else {
-			searchSource = "bilibili"
-		}
-	}
+	searchSource := envOr("OWK_SEARCH_SOURCE", "bilibili")
 	public := strings.TrimRight(os.Getenv("OWK_PUBLIC_URL"), "/")
 	if public == "" {
 		public = defaultPublicURL(addr)
@@ -56,7 +48,6 @@ func LoadConfig() Config {
 		FPS:          envInt("OWK_FPS", 30),
 		IntroMs:      int64(envFloat("OWK_INTRO_SEC", 2.0) * 1000),
 		OutroMs:      int64(envFloat("OWK_OUTRO_SEC", 2.0) * 1000),
-		LeadInMs:     int64(envFloat("OWK_LEADIN_SEC", 5.0) * 1000),
 		MVSource:     mvSource,
 		LyricSource:  envOr("OWK_LYRIC_SOURCE", "netease"),
 		SearchSource: searchSource,
@@ -168,6 +159,6 @@ func (c Config) Dirs() (mvDir, finalDir, assetsDir, tmpDir string) {
 }
 
 func (c Config) String() string {
-	return fmt.Sprintf("addr=%s public=%s data=%s media=%dx%d@%d intro=%dms leadin=%dms outro=%dms mvSource=%s lyricSource=%s searchSource=%s",
-		c.Addr, c.PublicURL, c.DataDir, c.Width, c.Height, c.FPS, c.IntroMs, c.LeadInMs, c.OutroMs, c.MVSource, c.LyricSource, c.SearchSource)
+	return fmt.Sprintf("addr=%s public=%s data=%s media=%dx%d@%d intro=%dms outro=%dms mvSource=%s lyricSource=%s searchSource=%s",
+		c.Addr, c.PublicURL, c.DataDir, c.Width, c.Height, c.FPS, c.IntroMs, c.OutroMs, c.MVSource, c.LyricSource, c.SearchSource)
 }

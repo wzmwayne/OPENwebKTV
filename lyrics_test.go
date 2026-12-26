@@ -158,22 +158,6 @@ func TestNeteaseCreditFilter(t *testing.T) {
 	}
 }
 
-func TestPresentLinesSkipsLeadInWhenLyricsStartImmediately(t *testing.T) {
-	tr := &LyricTrack{ID: "x", Kind: "line", Lines: []LyricLine{
-		{Start: 0, End: 1000, Text: "第一句"},
-		{Start: 1000, End: 2000, Text: "第二句"},
-	}}
-	lines := presentLines(tr, 5000)
-	if len(lines) != 2 || lines[0].Text != "第一句" {
-		t.Fatalf("lead-in should be skipped when lyrics start immediately: %+v", lines)
-	}
-	tr2 := &LyricTrack{ID: "y", Kind: "line", Lines: []LyricLine{{Start: 6000, End: 7000, Text: "第一句"}}}
-	lines2 := presentLines(tr2, 5000)
-	if len(lines2) != 2 || lines2[0].Text == "" || lines2[1].Text != "第一句" {
-		t.Fatalf("lead-in should be kept when lyrics start later: %+v", lines2)
-	}
-}
-
 func TestExtractQuotedNames(t *testing.T) {
 	raw := "【4K】《发如雪》- 周杰伦 <晴雅集> 「晴天」 『七里香』 “稻香” ‘夜曲’ \"黑色幽默\" '以父之名'"
 	names := extractQuotedNames(raw)

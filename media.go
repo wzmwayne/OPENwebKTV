@@ -432,10 +432,7 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 		return
 	}
 	var track *LyricTrack
-	leadIn := m.cfg.LeadInMs
-	if trackID == noLyricsTrackID {
-		leadIn = 0
-	} else {
+	if trackID != noLyricsTrackID {
 		track = song.Track(trackID)
 		if track == nil {
 			m.failFinal(song.ID, gen, fmt.Errorf("歌词来源不存在: %s", trackID))
@@ -452,7 +449,7 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 	}
 	defer os.RemoveAll(workDir)
 	// 歌词烧录在 MV 片段上（片头由 concat 拼在前面），所以时间轴只有 track.OffsetMs，不加片头时长。
-	ass := buildASS(track, 0, raw.DurMs, m.cfg.Width, m.cfg.Height, m.cfg.AssFont, leadIn)
+	ass := buildASS(track, 0, raw.DurMs, m.cfg.Width, m.cfg.Height, m.cfg.AssFont)
 	if err := os.WriteFile(filepath.Join(workDir, "lyrics.ass"), []byte(ass), 0o644); err != nil {
 		m.failFinal(song.ID, gen, err)
 		return
@@ -630,7 +627,7 @@ func (m *Media) concatFinal(workDir, introPath, compPath, outroPath, outPath str
 func (m *Media) QRPath() string { return m.qrPath }
 
 func (m *Media) composeKey() string {
-	return fmt.Sprintf("v5|%s|%d|%d|%d|%d|%d|%d|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.OutroMs, m.cfg.LeadInMs, m.cfg.AssFont, m.mvSrc.Name())
+	return fmt.Sprintf("v6|%s|%d|%d|%d|%d|%d|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.OutroMs, m.cfg.AssFont, m.mvSrc.Name())
 }
 
 func (m *Media) ComposedURL(songID, rev string) string {

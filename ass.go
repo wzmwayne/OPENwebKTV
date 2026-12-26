@@ -68,7 +68,7 @@ func assWrapPlain(text string, maxUnits float64) string {
 // 版式：两行左右排列（左上 + 右下），歌词行**交替作为焦点**：
 // 偶数行焦点在左上、下一句在右下；奇数行焦点在右下、下一句在左上。
 // 焦点与预览同字号（当前为旧的 2 倍大小，不再有大小差距）。长句自动插入 \N 换行。
-func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, fontName string, leadInMs int64) string {
+func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, fontName string) string {
 	if fontName == "" {
 		fontName = "Noto Sans CJK SC"
 	}
@@ -94,7 +94,7 @@ func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, f
 	if track == nil {
 		return b.String()
 	}
-	lines := presentLines(track, leadInMs)
+	lines := presentLines(track)
 	marginX := width / 32
 	availWidth := float64(width - 2*marginX)
 	row1X := marginX

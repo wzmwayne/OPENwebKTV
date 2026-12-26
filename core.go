@@ -31,17 +31,18 @@ type Ctl struct {
 }
 
 type LyricOption struct {
-	ID       string      `json:"id"`
-	Source   string      `json:"source"`
-	Kind     string      `json:"kind"`
-	HasWord  bool        `json:"hasWord"`
-	OffsetMs int64       `json:"offsetMs"`
-	DiffMs   int64       `json:"diffMs"`
-	EndMs    int64       `json:"endMs"`
-	Rank     int         `json:"rank"`
-	Lines    []LyricLine `json:"lines"`
-	Auto     bool        `json:"auto"`
-	Selected bool        `json:"selected"`
+	ID             string      `json:"id"`
+	Source         string      `json:"source"`
+	Kind           string      `json:"kind"`
+	HasWord        bool        `json:"hasWord"`
+	OffsetMs       int64       `json:"offsetMs"`
+	ManualOffsetMs int64       `json:"manualOffsetMs"`
+	DiffMs         int64       `json:"diffMs"`
+	EndMs          int64       `json:"endMs"`
+	Rank           int         `json:"rank"`
+	Lines          []LyricLine `json:"lines"`
+	Auto           bool        `json:"auto"`
+	Selected       bool        `json:"selected"`
 }
 
 type DetailView struct {
@@ -143,6 +144,7 @@ type ctlMsg struct {
 	Index      *int   `json:"index"`
 	Action     string `json:"action"`
 	PositionMs int64  `json:"positionMs"`
+	OffsetMs   int64  `json:"offsetMs"`
 }
 
 type persistedSong struct {
@@ -156,12 +158,13 @@ type persistedSong struct {
 }
 
 type persistState struct {
-	NextCtlID   int                      `json:"nextCtlId"`
-	Controllers map[string]int           `json:"controllers"`
-	Playlist    []string                 `json:"playlist"`
-	LyricSel    map[string]string        `json:"lyricSel"`
-	History     []string                 `json:"history,omitempty"`
-	Songs       map[string]persistedSong `json:"songs,omitempty"`
+	NextCtlID    int                         `json:"nextCtlId"`
+	Controllers  map[string]int              `json:"controllers"`
+	Playlist     []string                    `json:"playlist"`
+	LyricSel     map[string]string           `json:"lyricSel"`
+	LyricOffsets map[string]map[string]int64 `json:"lyricOffsets,omitempty"`
+	History      []string                    `json:"history,omitempty"`
+	Songs        map[string]persistedSong    `json:"songs,omitempty"`
 }
 
 type Core struct {
@@ -175,11 +178,12 @@ type Core struct {
 	lyricState map[string]string
 	lyricAt    map[string]time.Time
 
-	nextCtlID int
-	tokens    map[string]int
-	playlist  []string
-	lyricSel  map[string]string
-	history   []string
+	nextCtlID    int
+	tokens       map[string]int
+	playlist     []string
+	lyricSel     map[string]string
+	lyricOffsets map[string]map[string]int64
+	history      []string
 
 	ctls    map[int]*Ctl
 	mvConns map[*wsClient]struct{}
@@ -208,22 +212,24 @@ func NewCore(cfg Config) (*Core, error) {
 	lyricSrc := NewLyricSource(cfg)
 	cat := NewCatalogWithSource(lyricSrc)
 	c := &Core{
-		cfg:        cfg,
-		cat:        cat,
-		lyricSrc:   lyricSrc,
-		lyricState: map[string]string{},
-		lyricAt:    map[string]time.Time{},
-		tokens:     map[string]int{},
-		lyricSel:   map[string]string{},
-		ctls:       map[int]*Ctl{},
-		mvConns:    map[*wsClient]struct{}{},
-		curIdx:     -1,
-		status:     "idle",
-		nextCtlID:  1,
-		searchSeq:  map[int]int64{},
+		cfg:          cfg,
+		cat:          cat,
+		lyricSrc:     lyricSrc,
+		lyricState:   map[string]string{},
+		lyricAt:      map[string]time.Time{},
+		tokens:       map[string]int{},
+		lyricSel:     map[string]string{},
+		lyricOffsets: map[string]map[string]int64{},
+		ctls:         map[int]*Ctl{},
+		mvConns:      map[*wsClient]struct{}{},
+		curIdx:       -1,
+		status:       "idle",
+		nextCtlID:    1,
+		searchSeq:    map[int]int64{},
 	}
 	c.searchSrc = NewSearchSource(cfg, cat)
 	c.loadState()
+	c.applySavedOffsetsToCatalog()
 	media, err := NewMedia(cfg, cat, c.notifyMedia)
 	if err != nil {
 		return nil, err
@@ -258,8 +264,11 @@ func (c *Core) loadState() {
 	if st.LyricSel != nil {
 		c.lyricSel = st.LyricSel
 	}
+	if st.LyricOffsets != nil {
+		c.lyricOffsets = st.LyricOffsets
+	}
 	for _, ps := range st.Songs {
-		if ps.ID != "" && ps.Source != "demo" {
+		if ps.ID != "" {
 			c.cat.RegisterSong(&Song{
 				ID: ps.ID, Title: ps.Title, Artist: ps.Artist,
 				DurationMs: ps.DurationMs, Source: ps.Source, SearchQuery: ps.SearchQuery, Cover: ps.Cover,
@@ -303,6 +312,9 @@ func (c *Core) saveLocked() {
 	for id := range c.lyricSel {
 		ids[id] = true
 	}
+	for id := range c.lyricOffsets {
+		ids[id] = true
+	}
 	for _, ctl := range c.ctls {
 		if ctl.State.DetailSong != "" {
 			ids[ctl.State.DetailSong] = true
@@ -311,7 +323,7 @@ func (c *Core) saveLocked() {
 	songs := map[string]persistedSong{}
 	for id := range ids {
 		s := c.cat.Get(id)
-		if s == nil || s.Source == "" || s.Source == "demo" {
+		if s == nil || s.Source == "" {
 			continue
 		}
 		songs[id] = persistedSong{
@@ -320,12 +332,13 @@ func (c *Core) saveLocked() {
 		}
 	}
 	st := persistState{
-		NextCtlID:   c.nextCtlID,
-		Controllers: c.tokens,
-		Playlist:    c.playlist,
-		LyricSel:    c.lyricSel,
-		History:     c.history,
-		Songs:       songs,
+		NextCtlID:    c.nextCtlID,
+		Controllers:  c.tokens,
+		Playlist:     c.playlist,
+		LyricSel:     c.lyricSel,
+		LyricOffsets: c.lyricOffsets,
+		History:      c.history,
+		Songs:        songs,
 	}
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
@@ -621,10 +634,6 @@ func (c *Core) ensureLyricsAsyncLocked(song *Song) {
 		c.lyricState[song.ID] = "ready"
 		return
 	}
-	if song.Source == "demo" {
-		c.lyricState[song.ID] = "empty"
-		return
-	}
 	st := c.lyricState[song.ID]
 	if st == "loading" || st == "empty" || st == "ready" {
 		return
@@ -658,6 +667,7 @@ func (c *Core) loadLyrics(song *Song) {
 		song.Lyrics = nil
 		c.lyricState[song.ID] = "empty"
 	default:
+		c.applyOffsetsToTracksLocked(song.ID, tracks)
 		song.Lyrics = tracks
 		c.lyricState[song.ID] = "ready"
 	}
@@ -677,7 +687,7 @@ func (c *Core) prepareLyricsForComposeLocked(song *Song) bool {
 	if song == nil {
 		return false
 	}
-	if song.Source == "demo" || len(song.Lyrics) > 0 {
+	if len(song.Lyrics) > 0 {
 		return true
 	}
 	switch c.lyricState[song.ID] {
@@ -732,7 +742,7 @@ func (c *Core) playerViewLocked() PlayerView {
 				FinalURL: c.loadedURL,
 			}
 			if c.status == "preparing" {
-				if len(song.Lyrics) == 0 && song.Source != "demo" && (c.lyricState[song.ID] == "" || c.lyricState[song.ID] == "loading") {
+				if len(song.Lyrics) == 0 && (c.lyricState[song.ID] == "" || c.lyricState[song.ID] == "loading") {
 					pv.PrepareStage = "获取歌词"
 					pv.PrepareProgress = 0
 				} else {
@@ -760,7 +770,7 @@ func (c *Core) playlistViewLocked() []PlaylistView {
 		ctx := c.composeContextAtLocked(i)
 		fs := c.media.FinalState(id)
 		status, stage, errStr, finalDur, progress := "pending", "排队中", "", int64(0), 0
-		if len(song.Lyrics) == 0 && song.Source != "demo" {
+		if len(song.Lyrics) == 0 {
 			if lst := c.lyricState[id]; lst == "" || lst == "loading" {
 				stage = "获取歌词"
 			}
@@ -809,17 +819,18 @@ func (c *Core) detailViewLocked(ctl *Ctl) *DetailView {
 	options := make([]LyricOption, 0, len(ranked))
 	for _, r := range ranked {
 		options = append(options, LyricOption{
-			ID:       r.Track.ID,
-			Source:   r.Track.Source,
-			Kind:     r.Track.Kind,
-			HasWord:  r.HasWord,
-			OffsetMs: r.Track.OffsetMs,
-			DiffMs:   r.DiffMs,
-			EndMs:    r.EndMs,
-			Rank:     r.Rank,
-			Lines:    presentLines(r.Track, c.cfg.LeadInMs),
-			Auto:     r.Rank == 1,
-			Selected: r.Track.ID == selectedID,
+			ID:             r.Track.ID,
+			Source:         r.Track.Source,
+			Kind:           r.Track.Kind,
+			HasWord:        r.HasWord,
+			OffsetMs:       r.Track.OffsetMs,
+			ManualOffsetMs: c.lyricOffsets[song.ID][r.Track.ID],
+			DiffMs:         r.DiffMs,
+			EndMs:          r.EndMs,
+			Rank:           r.Rank,
+			Lines:          presentLines(r.Track),
+			Auto:           r.Rank == 1,
+			Selected:       r.Track.ID == selectedID,
 		})
 	}
 	raw := c.media.RawState(song.ID)
@@ -828,7 +839,7 @@ func (c *Core) detailViewLocked(ctl *Ctl) *DetailView {
 		mvStatus = "none"
 	}
 	lyricStatus := "ready"
-	if len(song.Lyrics) == 0 && song.Source != "demo" {
+	if len(song.Lyrics) == 0 {
 		lyricStatus = c.lyricState[song.ID]
 		if lyricStatus == "" {
 			lyricStatus = "idle"
@@ -1324,6 +1335,8 @@ func (c *Core) HandleCtlMsg(ctl *Ctl, m ctlMsg) {
 		c.handleSelectLyricLocked(ctl, m.SongID, m.SourceID)
 	case "refresh_lyrics":
 		c.handleRefreshLyricsLocked(ctl, m.SongID)
+	case "set_lyric_offset":
+		c.handleSetLyricOffsetLocked(ctl, m.SongID, m.SourceID, m.OffsetMs)
 	case "add_playlist":
 		c.handleAddPlaylistLocked(ctl, m.SongID)
 	case "remove_playlist":
@@ -1351,15 +1364,85 @@ func (c *Core) HandleCtlMsg(ctl *Ctl, m ctlMsg) {
 	}
 }
 
-// handleRefreshLyricsLocked 清除该 BV 的歌词缓存并重新获取歌词。
-func (c *Core) handleRefreshLyricsLocked(ctl *Ctl, songID string) {
+const maxLyricManualOffsetMs = 20000
+
+// applyOffsetsToTracksLocked 把用户保存的手动偏移叠加到刚从缓存/来源取得的原始歌词上（只调用一次）。
+func (c *Core) applyOffsetsToTracksLocked(songID string, tracks []LyricTrack) {
+	m := c.lyricOffsets[songID]
+	if len(m) == 0 {
+		return
+	}
+	for i := range tracks {
+		if off := m[tracks[i].ID]; off != 0 {
+			tracks[i].OffsetMs += off
+		}
+	}
+}
+
+func (c *Core) applySavedOffsetsToCatalog() {
+	if len(c.lyricOffsets) == 0 {
+		return
+	}
+	for _, song := range c.cat.All() {
+		if song != nil && len(song.Lyrics) > 0 {
+			c.applyOffsetsToTracksLocked(song.ID, song.Lyrics)
+		}
+	}
+}
+
+// handleSetLyricOffsetLocked 手动调整某个歌词来源的前/后偏移（最多 ±20 秒）。
+// 偏移值保存在 state.json，按歌曲+来源记录；歌词缓存中仍保留来源原始时间轴。
+func (c *Core) handleSetLyricOffsetLocked(ctl *Ctl, songID, sourceID string, manualMs int64) {
 	song := c.cat.Get(songID)
 	if song == nil {
 		c.sendNoticeLocked(ctl, "歌曲不存在", "error")
 		return
 	}
-	if song.Source == "demo" || strings.HasPrefix(song.ID, "demo-") {
-		c.sendNoticeLocked(ctl, "演示歌曲无需刷新歌词", "info")
+	track := song.Track(sourceID)
+	if track == nil {
+		c.sendNoticeLocked(ctl, "歌词来源不存在", "error")
+		return
+	}
+	if manualMs > maxLyricManualOffsetMs {
+		manualMs = maxLyricManualOffsetMs
+	}
+	if manualMs < -maxLyricManualOffsetMs {
+		manualMs = -maxLyricManualOffsetMs
+	}
+	// 以 0.1s 为精度归一化，避免滑块浮点误差
+	manualMs = (manualMs / 100) * 100
+	if c.lyricOffsets[song.ID] == nil {
+		c.lyricOffsets[song.ID] = map[string]int64{}
+	}
+	oldManual := c.lyricOffsets[song.ID][sourceID]
+	if oldManual == manualMs {
+		return
+	}
+	oldDesired := c.desiredTrackIDLocked(song)
+	track.OffsetMs += manualMs - oldManual
+	if manualMs == 0 {
+		delete(c.lyricOffsets[song.ID], sourceID)
+		if len(c.lyricOffsets[song.ID]) == 0 {
+			delete(c.lyricOffsets, song.ID)
+		}
+	} else {
+		c.lyricOffsets[song.ID][sourceID] = manualMs
+	}
+	newDesired := c.desiredTrackIDLocked(song)
+	c.saveLocked()
+	// 只有当前使用/自动最优来源受影响或自动选择发生变化时才需要重合成成片
+	if c.media != nil && newDesired != "" && (newDesired == track.ID || newDesired != oldDesired) {
+		c.media.InvalidateFinal(song.ID)
+		c.ensureFinalForSongLocked(song)
+	}
+	c.broadcastAllLocked()
+}
+
+// handleRefreshLyricsLocked 清除该 BV 的歌词缓存并重新获取歌词。
+func (c *Core) handleRefreshLyricsLocked(ctl *Ctl, songID string) {
+	song := c.cat.Get(songID)
+	if song == nil {
+		c.sendNoticeLocked(ctl, "歌曲不存在", "error")
 		return
 	}
 	if c.lyricState[song.ID] == "loading" {

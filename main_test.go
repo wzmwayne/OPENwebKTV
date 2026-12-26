@@ -21,18 +21,17 @@ func testConfig(t *testing.T) Config {
 		FPS:          30,
 		IntroMs:      2000,
 		OutroMs:      2000,
-		LeadInMs:     5000,
-		MVSource:     "demo",
-		LyricSource:  "demo",
-		SearchSource: "demo",
+		MVSource:     "bilibili",
+		LyricSource:  "none",
+		SearchSource: "bilibili",
 	}
 }
 
 func TestRankLyricsOrder(t *testing.T) {
-	cat := NewCatalog()
-	s := cat.Get("demo-01")
+	cat := newTestCatalog()
+	s := cat.Get("test-01")
 	if s == nil {
-		t.Fatal("demo-01 missing")
+		t.Fatal("test-01 missing")
 	}
 	ranked := rankLyrics(s)
 	if len(ranked) != 3 {
@@ -54,8 +53,8 @@ func TestRankLyricsOrder(t *testing.T) {
 }
 
 func TestAlignAndSelect(t *testing.T) {
-	cat := NewCatalog()
-	s := cat.Get("demo-01")
+	cat := newTestCatalog()
+	s := cat.Get("test-01")
 	tr, _, auto := resolveTrack(s, "")
 	if auto != true || tr.ID != "src-a-word" {
 		t.Fatalf("auto resolve got %v auto=%v", tr, auto)
@@ -79,34 +78,30 @@ func TestAlignAndSelect(t *testing.T) {
 }
 
 func TestBuildASS(t *testing.T) {
-	cat := NewCatalog()
-	s := cat.Get("demo-01")
+	cat := newTestCatalog()
+	s := cat.Get("test-01")
 	tr := s.Track("src-a-word")
-	ass := buildASS(tr, 0, s.DurationMs, 1280, 720, "Noto Sans CJK SC", 5000)
+	ass := buildASS(tr, 0, s.DurationMs, 1280, 720, "Noto Sans CJK SC")
 	if !strings.Contains(ass, "PlayResX: 1280") || !strings.Contains(ass, "Dialogue:") {
 		t.Fatalf("ass header/dialogue missing")
 	}
 	if !strings.Contains(ass, "Style: Next") || !strings.Contains(ass, "\\an1\\pos(") || !strings.Contains(ass, "\\an3\\pos(") {
 		t.Fatalf("left-right layout markers missing")
 	}
-	if !strings.Contains(ass, "{\\kf") || !strings.Contains(ass, "0:00:05.00") {
+	if !strings.Contains(ass, "{\\kf") || !strings.Contains(ass, "0:00:00.00") {
 		t.Fatalf("karaoke tags or first lyric timing missing: %s", ass[:200])
 	}
-	if !strings.Contains(ass, "预备唱") || !strings.Contains(ass, "0:00:00.00,0:00:05.00") {
-		t.Fatalf("lead-in pre-sing line missing")
+	if strings.Contains(ass, "预备唱") {
+		t.Fatalf("pre-sing line should be removed")
 	}
 	trC := s.Track("src-c-word")
-	assC := buildASS(trC, 0, s.DurationMs, 1280, 720, "", 5000)
-	if !strings.Contains(assC, "0:00:06.20") {
-		t.Fatalf("offset track should start at 6.20s")
+	assC := buildASS(trC, 0, s.DurationMs, 1280, 720, "")
+	if !strings.Contains(assC, "0:00:01.20") {
+		t.Fatalf("offset track should start at 1.20s")
 	}
-	lineOnly := buildASS(s.Track("src-b-line"), 0, s.DurationMs, 1280, 720, "", 0)
+	lineOnly := buildASS(s.Track("src-b-line"), 0, s.DurationMs, 1280, 720, "")
 	if strings.Contains(lineOnly, "{\\kf") {
-		t.Fatalf("line-level track without lead-in should not have karaoke tags")
-	}
-	lineWithLeadIn := buildASS(s.Track("src-b-line"), 0, s.DurationMs, 1280, 720, "", 5000)
-	if !strings.Contains(lineWithLeadIn, "预备唱") {
-		t.Fatalf("lead-in missing on line-level track")
+		t.Fatalf("line-level track should not have karaoke tags")
 	}
 }
 
@@ -141,34 +136,29 @@ func TestSegmentText(t *testing.T) {
 	}
 }
 
-func TestPresentLinesLeadIn(t *testing.T) {
-	cat := NewCatalog()
-	s := cat.Get("demo-01")
+func TestPresentLines(t *testing.T) {
+	cat := newTestCatalog()
+	s := cat.Get("test-01")
 	tr := s.Track("src-a-word")
-	lines := presentLines(tr, 5000)
-	if len(lines) != len(tr.Lines)+1 {
-		t.Fatalf("presentLines len = %d, want %d", len(lines), len(tr.Lines)+1)
+	lines := presentLines(tr)
+	if len(lines) != len(tr.Lines) {
+		t.Fatalf("presentLines len = %d, want %d", len(lines), len(tr.Lines))
 	}
-	lead := lines[0]
-	if lead.Start != 0 || lead.End != 5000 || !strings.Contains(lead.Text, "预备唱") || len(lead.Words) != 6 {
-		t.Fatalf("bad lead-in line: %+v", lead)
+	if strings.Contains(lines[0].Text, "预备唱") {
+		t.Fatalf("pre-sing line should be removed: %+v", lines[0])
 	}
-	lastW := lead.Words[len(lead.Words)-1]
-	if lastW.T+lastW.D != 5000 {
-		t.Fatalf("lead-in words end at %d, want 5000", lastW.T+lastW.D)
-	}
-	if lines[1].Start != tr.Lines[0].Start {
-		t.Fatalf("first lyric start = %d, want %d", lines[1].Start, tr.Lines[0].Start)
+	if lines[0].Start != tr.Lines[0].Start {
+		t.Fatalf("first lyric start = %d, want %d", lines[0].Start, tr.Lines[0].Start)
 	}
 }
 
-func TestDemoWordsUseSegmentation(t *testing.T) {
-	cat := NewCatalog()
-	s := cat.Get("demo-01")
+func TestLyricWordsUseSegmentation(t *testing.T) {
+	cat := newTestCatalog()
+	s := cat.Get("test-01")
 	tr := s.Track("src-a-word")
 	line := tr.Lines[0]
 	if len(line.Words) == 0 {
-		t.Fatal("demo word track has no words")
+		t.Fatal("word track has no words")
 	}
 	var joined strings.Builder
 	multi := false
@@ -179,13 +169,10 @@ func TestDemoWordsUseSegmentation(t *testing.T) {
 		}
 	}
 	if !multi {
-		t.Fatalf("demo words are still per-character: %+v", line.Words)
+		t.Fatalf("words are still per-character: %+v", line.Words)
 	}
 	if joined.String() != line.Text {
 		t.Fatalf("words %q do not reconstruct line %q", joined.String(), line.Text)
-	}
-	if line.Start < 5000 {
-		t.Fatalf("demo lyrics should start after 5s lead-in, got %dms", line.Start)
 	}
 }
 
@@ -199,8 +186,8 @@ func TestRelativeDataDirBecomesAbsolute(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chdir(oldwd)
-	cat := NewCatalog()
-	m, err := NewMedia(Config{DataDir: "rel-data", PublicURL: "http://127.0.0.1:6780", FFmpeg: "ffmpeg", FFprobe: "ffprobe", Width: 1280, Height: 720, FPS: 30, IntroMs: 2000, OutroMs: 2000, LeadInMs: 5000}, cat, nil)
+	cat := newTestCatalog()
+	m, err := NewMedia(Config{DataDir: "rel-data", PublicURL: "http://127.0.0.1:6780", FFmpeg: "ffmpeg", FFprobe: "ffprobe", Width: 1280, Height: 720, FPS: 30, IntroMs: 2000, OutroMs: 2000}, cat, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,8 +202,9 @@ func TestComposeContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	registerTestSongs(core)
 	core.mu.Lock()
-	core.playlist = []string{"demo-01", "demo-02", "demo-03"}
+	core.playlist = []string{"test-01", "test-02", "test-03"}
 	c0 := core.composeContextAtLocked(0)
 	c1 := core.composeContextAtLocked(1)
 	c2 := core.composeContextAtLocked(2)
@@ -241,6 +229,7 @@ func TestControllerIdentityPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	registerTestSongs(core)
 	tok1, id1, isNew := core.AssignController("")
 	if !isNew || tok1 == "" || id1 != 1 {
 		t.Fatalf("first controller = %q %d new=%v", tok1, id1, isNew)
@@ -274,9 +263,10 @@ func TestSearchPinsHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	registerTestSongs(core)
 	core.mu.Lock()
-	core.markHistoryLocked("demo-02")
-	core.markHistoryLocked("demo-04")
+	core.markHistoryLocked("test-02")
+	core.markHistoryLocked("test-04")
 	res := core.mergePinnedResultsLocked("", core.cat.Search(""))
 	core.mu.Unlock()
 	// 没有本地成片缓存时，历史不应显示为“点过”
@@ -286,7 +276,7 @@ func TestSearchPinsHistory(t *testing.T) {
 		}
 	}
 	// 只有真实存在本地成片缓存才显示“点过”
-	for _, id := range []string{"demo-02", "demo-04"} {
+	for _, id := range []string{"test-02", "test-04"} {
 		p := filepath.Join(core.media.finalDir, id+".mp4")
 		if err := os.WriteFile(p, []byte("fake"), 0o644); err != nil {
 			t.Fatal(err)
@@ -301,7 +291,7 @@ func TestSearchPinsHistory(t *testing.T) {
 	if len(res) < 2 {
 		t.Fatalf("search results too short")
 	}
-	if !res[0].Pinned || res[0].ID != "demo-04" || !res[1].Pinned || res[1].ID != "demo-02" {
+	if !res[0].Pinned || res[0].ID != "test-04" || !res[1].Pinned || res[1].ID != "test-02" {
 		t.Fatalf("history pin order wrong: %+v %+v", res[0], res[1])
 	}
 	for _, r := range res[2:] {
@@ -369,17 +359,18 @@ func TestNoLyricsSentinel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	registerTestSongs(core)
 	realSong := &Song{ID: "BV1test", Title: "real", Artist: "up", DurationMs: 10000, Source: "bilibili"}
 	core.cat.RegisterSong(realSong)
 	core.mu.Lock()
 	gotReal := core.desiredTrackIDLocked(core.cat.Get("BV1test"))
-	gotDemo := core.desiredTrackIDLocked(core.cat.Get("demo-01"))
+	gotTest := core.desiredTrackIDLocked(core.cat.Get("test-01"))
 	core.mu.Unlock()
 	if gotReal != noLyricsTrackID {
 		t.Fatalf("real song with no lyrics desired track = %q, want %q", gotReal, noLyricsTrackID)
 	}
-	if gotDemo == "" || gotDemo == noLyricsTrackID {
-		t.Fatalf("demo song should resolve a real lyric track, got %q", gotDemo)
+	if gotTest == "" || gotTest == noLyricsTrackID {
+		t.Fatalf("test song should resolve a real lyric track, got %q", gotTest)
 	}
 }
 
@@ -395,5 +386,37 @@ func TestSanitizeDisplayTextAndFit(t *testing.T) {
 	}
 	if fitDisplayText("短标题", 400, 40) != "短标题" {
 		t.Fatal("short title should not be truncated")
+	}
+}
+
+func TestManualLyricOffset(t *testing.T) {
+	cfg := testConfig(t)
+	core, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTestSongs(core)
+	ctl := &Ctl{ID: 1}
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	core.handleSetLyricOffsetLocked(ctl, "test-01", "src-b-line", 500)
+	tr := core.cat.Get("test-01").Track("src-b-line")
+	if tr.OffsetMs != 500 || core.lyricOffsets["test-01"]["src-b-line"] != 500 {
+		t.Fatalf("offset +0.5s not applied: offset=%d map=%v", tr.OffsetMs, core.lyricOffsets)
+	}
+	core.handleSetLyricOffsetLocked(ctl, "test-01", "src-b-line", 30000)
+	if tr.OffsetMs != 20000 {
+		t.Fatalf("offset should clamp to +20s, got %d", tr.OffsetMs)
+	}
+	core.handleSetLyricOffsetLocked(ctl, "test-01", "src-b-line", -30000)
+	if tr.OffsetMs != -20000 {
+		t.Fatalf("offset should clamp to -20s, got %d", tr.OffsetMs)
+	}
+	core.handleSetLyricOffsetLocked(ctl, "test-01", "src-b-line", 0)
+	if tr.OffsetMs != 0 {
+		t.Fatalf("offset should return to 0, got %d", tr.OffsetMs)
+	}
+	if _, ok := core.lyricOffsets["test-01"]; ok {
+		t.Fatalf("zero offsets should be cleaned: %v", core.lyricOffsets)
 	}
 }

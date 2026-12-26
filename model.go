@@ -2,7 +2,6 @@ package main
 
 import (
 	"sort"
-	"strings"
 )
 
 // Word 是一个逐字/逐词歌词片段；T 为相对歌词源起点的时间（毫秒），D 为时长。
@@ -75,60 +74,12 @@ func (t *LyricTrack) AlignedLines() []LyricLine {
 	return out
 }
 
-// leadInLine 生成开头的“预备唱”提示行：前 5 秒（可配置）带 5 个点的逐点卡拉 OK 高亮。
-func leadInLine(ms int64) LyricLine {
-	if ms <= 0 {
-		return LyricLine{}
-	}
-	first := ms / 5
-	if first < 100 {
-		first = ms / 6
-	}
-	rest := ms - first
-	dotD := rest / 5
-	if dotD < 20 {
-		dotD = 20
-	}
-	words := []Word{{T: 0, D: first, Text: "预备唱 "}}
-	var b strings.Builder
-	b.WriteString("预备唱 ")
-	cursor := first
-	for i := 0; i < 5; i++ {
-		d := dotD
-		if i == 4 {
-			d = ms - cursor
-			if d < 20 {
-				d = 20
-			}
-		}
-		words = append(words, Word{T: cursor, D: d, Text: "· "})
-		b.WriteString("· ")
-		cursor += d
-	}
-	return LyricLine{Start: 0, End: ms, Words: words, Text: strings.TrimRight(b.String(), " ")}
-}
-
-// presentLines 返回用于展示/烧录的歌词行：开头可选预备唱提示行 + 已应用偏移的正常歌词行。
-func presentLines(track *LyricTrack, leadInMs int64) []LyricLine {
+// presentLines 返回用于展示/烧录的歌词行（已应用偏移）。
+func presentLines(track *LyricTrack) []LyricLine {
 	if track == nil {
 		return nil
 	}
-	aligned := track.AlignedLines()
-	out := make([]LyricLine, 0, len(aligned)+1)
-	if leadInMs > 0 && len(aligned) > 0 {
-		firstStart := aligned[0].Start
-		for _, l := range aligned[1:] {
-			if l.Start < firstStart {
-				firstStart = l.Start
-			}
-		}
-		// 只有第一句歌词在预备唱结束之后才开始时才插入预备唱，避免歌词一开始就出现时与预备唱重叠。
-		if firstStart >= leadInMs {
-			out = append(out, leadInLine(leadInMs))
-		}
-	}
-	out = append(out, aligned...)
-	return out
+	return track.AlignedLines()
 }
 
 type Song struct {
