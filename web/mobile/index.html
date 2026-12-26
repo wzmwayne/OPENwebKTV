@@ -10,6 +10,13 @@
   html, body { height: 100%; }
   body { margin: 0; background: var(--mdst-color-bg); color: var(--mdst-color-fg); }
   .hidden { display: none !important; }
+  .legal-gate { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, 0.78); display: flex; align-items: center; justify-content: center; padding: var(--mdst-space-4); }
+  .legal-gate-card { width: 100%; max-width: 34rem; max-height: calc(100vh - 2rem); overflow: auto; }
+  .legal-gate-body { display: flex; flex-direction: column; gap: var(--mdst-space-3); }
+  .legal-gate-links { display: flex; flex-wrap: wrap; gap: var(--mdst-space-2); }
+  .legal-gate-links a { color: var(--mdst-color-fg); text-decoration: underline; }
+  .legal-agree { display: flex; align-items: flex-start; gap: 0.5rem; line-height: 1.5; cursor: pointer; }
+  .legal-agree input { margin-top: 0.2rem; }
   button, input { font-family: inherit; }
   .app { min-height: 100vh; display: flex; flex-direction: column; max-width: 56rem; margin: 0 auto; }
   .app-header { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: var(--mdst-space-2); padding: var(--mdst-space-2) var(--mdst-space-4); background: var(--mdst-color-bg); border-bottom: var(--mdst-border-width) solid var(--mdst-color-border); }
@@ -212,6 +219,24 @@
       <button type="button" class="tab-btn mdst-button" data-tab="control" aria-pressed="false">控制</button>
     </div>
   </nav>
+  <div id="legalGate" class="legal-gate hidden" role="dialog" aria-modal="true" aria-labelledby="legalGateTitle">
+    <div class="mdst-card legal-gate-card">
+      <div class="mdst-card__header"><h2 id="legalGateTitle" class="section-title">使用前请阅读并同意</h2></div>
+      <div class="mdst-card__body legal-gate-body">
+        <p class="hint-line">首次在本控制端使用前，请阅读并同意以下文件：</p>
+        <div class="legal-gate-links">
+          <a href="https://github.com/wzmwayne/OPENwebKTV/blob/main/EULA.md" target="_blank" rel="noopener">EULA（最终用户使用条款）</a>
+          <a href="https://github.com/wzmwayne/OPENwebKTV/blob/main/DISCLAIMER.md" target="_blank" rel="noopener">免责声明</a>
+          <a href="/legal" target="_blank" rel="noopener">完整法律页面</a>
+        </div>
+        <p class="hint-line mdst-muted">源代码以 AGPL-3.0 开源：https://github.com/wzmwayne/OPENwebKTV</p>
+        <label class="legal-agree"><input type="checkbox" id="legalAgree"> <span>我已阅读并同意 EULA 和免责声明</span></label>
+      </div>
+      <div class="mdst-card__footer">
+        <button id="legalAcceptBtn" type="button" class="mdst-button mdst-button--solid" disabled>同意并继续</button>
+      </div>
+    </div>
+  </div>
   <div id="toast" class="mdst-banner owk-toast hidden" role="status"></div>
 </div>
 <script>
@@ -323,6 +348,11 @@
 
   function render() {
     if (!snap) return;
+    var gate = $('legalGate');
+    if (gate) gate.classList.toggle('hidden', !!snap.legalAccepted);
+    if (!snap.legalAccepted && $('legalAcceptBtn')) {
+      $('legalAcceptBtn').disabled = !$('legalAgree').checked;
+    }
     $('ctlTag').textContent = '控制端 #' + snap.ctlId;
     var tabs = document.querySelectorAll('.tab-btn');
     for (var i = 0; i < tabs.length; i++) {
@@ -914,6 +944,14 @@
     send({ type: 'player', action: 'seek', positionMs: pos });
     clearTimeout(dragTimer);
     dragTimer = setTimeout(function () { draggingSeek = false; }, 350);
+  });
+
+  $('legalAgree').addEventListener('change', function () {
+    $('legalAcceptBtn').disabled = !this.checked;
+  });
+  $('legalAcceptBtn').addEventListener('click', function () {
+    if (!$('legalAgree').checked) return;
+    send({ type: 'accept_legal' });
   });
 
   requestAnimationFrame(tickLyrics);

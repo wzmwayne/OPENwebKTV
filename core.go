@@ -26,10 +26,11 @@ type CtlState struct {
 }
 
 type Ctl struct {
-	ID    int
-	Token string
-	State CtlState
-	conns map[*wsClient]struct{}
+	ID            int
+	Token         string
+	State         CtlState
+	LegalAccepted bool
+	conns         map[*wsClient]struct{}
 }
 
 type LyricOption struct {
@@ -106,17 +107,18 @@ type PlayerView struct {
 }
 
 type CtlSnapshot struct {
-	Type         string         `json:"type"`
-	CtlID        int            `json:"ctlId"`
-	Tab          string         `json:"tab"`
-	Query        string         `json:"query"`
-	Results      []SearchResult `json:"results"`
-	Searching    bool           `json:"searching"`
-	SearchError  string         `json:"searchError,omitempty"`
-	SearchSource string         `json:"searchSource,omitempty"`
-	Detail       *DetailView    `json:"detail"`
-	Player       PlayerView     `json:"player"`
-	Playlist     []PlaylistView `json:"playlist"`
+	Type          string         `json:"type"`
+	CtlID         int            `json:"ctlId"`
+	Tab           string         `json:"tab"`
+	Query         string         `json:"query"`
+	Results       []SearchResult `json:"results"`
+	Searching     bool           `json:"searching"`
+	SearchError   string         `json:"searchError,omitempty"`
+	SearchSource  string         `json:"searchSource,omitempty"`
+	LegalAccepted bool           `json:"legalAccepted"`
+	Detail        *DetailView    `json:"detail"`
+	Player        PlayerView     `json:"player"`
+	Playlist      []PlaylistView `json:"playlist"`
 }
 
 type playerMsg struct {
@@ -164,15 +166,16 @@ type persistedSong struct {
 }
 
 type persistState struct {
-	NextCtlID    int                         `json:"nextCtlId"`
-	Controllers  map[string]int              `json:"controllers"`
-	Playlist     []string                    `json:"playlist"`
-	LyricSel     map[string]string           `json:"lyricSel"`
-	AutoLyricSel map[string]string           `json:"autoLyricSel,omitempty"`
-	LyricOrder   map[string][]string         `json:"lyricOrder,omitempty"`
-	LyricOffsets map[string]map[string]int64 `json:"lyricOffsets,omitempty"`
-	History      []string                    `json:"history,omitempty"`
-	Songs        map[string]persistedSong    `json:"songs,omitempty"`
+	NextCtlID     int                         `json:"nextCtlId"`
+	Controllers   map[string]int              `json:"controllers"`
+	Playlist      []string                    `json:"playlist"`
+	LyricSel      map[string]string           `json:"lyricSel"`
+	AutoLyricSel  map[string]string           `json:"autoLyricSel,omitempty"`
+	LyricOrder    map[string][]string         `json:"lyricOrder,omitempty"`
+	LyricOffsets  map[string]map[string]int64 `json:"lyricOffsets,omitempty"`
+	LegalAccepted map[int]bool                `json:"legalAccepted,omitempty"`
+	History       []string                    `json:"history,omitempty"`
+	Songs         map[string]persistedSong    `json:"songs,omitempty"`
 }
 
 type Core struct {
@@ -188,14 +191,15 @@ type Core struct {
 	songInfoState map[string]string
 	songInfoAt    map[string]time.Time
 
-	nextCtlID    int
-	tokens       map[string]int
-	playlist     []string
-	lyricSel     map[string]string
-	autoLyricSel map[string]string
-	lyricOrder   map[string][]string
-	lyricOffsets map[string]map[string]int64
-	history      []string
+	nextCtlID     int
+	tokens        map[string]int
+	playlist      []string
+	lyricSel      map[string]string
+	autoLyricSel  map[string]string
+	lyricOrder    map[string][]string
+	lyricOffsets  map[string]map[string]int64
+	legalAccepted map[int]bool
+	history       []string
 
 	ctls    map[int]*Ctl
 	mvConns map[*wsClient]struct{}
@@ -236,6 +240,7 @@ func NewCore(cfg Config) (*Core, error) {
 		autoLyricSel:  map[string]string{},
 		lyricOrder:    map[string][]string{},
 		lyricOffsets:  map[string]map[string]int64{},
+		legalAccepted: map[int]bool{},
 		ctls:          map[int]*Ctl{},
 		mvConns:       map[*wsClient]struct{}{},
 		curIdx:        -1,
@@ -288,6 +293,9 @@ func (c *Core) loadState() {
 	}
 	if st.LyricOffsets != nil {
 		c.lyricOffsets = st.LyricOffsets
+	}
+	if st.LegalAccepted != nil {
+		c.legalAccepted = st.LegalAccepted
 	}
 	for _, ps := range st.Songs {
 		if ps.ID != "" {
@@ -364,15 +372,16 @@ func (c *Core) saveLocked() {
 		}
 	}
 	st := persistState{
-		NextCtlID:    c.nextCtlID,
-		Controllers:  c.tokens,
-		Playlist:     c.playlist,
-		LyricSel:     c.lyricSel,
-		AutoLyricSel: c.autoLyricSel,
-		LyricOrder:   c.lyricOrder,
-		LyricOffsets: c.lyricOffsets,
-		History:      c.history,
-		Songs:        songs,
+		NextCtlID:     c.nextCtlID,
+		Controllers:   c.tokens,
+		Playlist:      c.playlist,
+		LyricSel:      c.lyricSel,
+		AutoLyricSel:  c.autoLyricSel,
+		LyricOrder:    c.lyricOrder,
+		LyricOffsets:  c.lyricOffsets,
+		LegalAccepted: c.legalAccepted,
+		History:       c.history,
+		Songs:         songs,
 	}
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
@@ -417,10 +426,11 @@ func (c *Core) ensureCtlLocked(id int, token string) *Ctl {
 	ctl := c.ctls[id]
 	if ctl == nil {
 		ctl = &Ctl{
-			ID:    id,
-			Token: token,
-			State: CtlState{Tab: "search", Results: c.mergePinnedResultsLocked("", nil)},
-			conns: map[*wsClient]struct{}{},
+			ID:            id,
+			Token:         token,
+			State:         CtlState{Tab: "search", Results: c.mergePinnedResultsLocked("", nil)},
+			LegalAccepted: c.legalAccepted[id],
+			conns:         map[*wsClient]struct{}{},
 		}
 		c.ctls[id] = ctl
 	}
@@ -1235,17 +1245,18 @@ func (c *Core) snapshotLocked(ctl *Ctl, pv PlayerView, pl []PlaylistView) CtlSna
 		searchSrcName = c.searchSrc.Name()
 	}
 	return CtlSnapshot{
-		Type:         "state",
-		CtlID:        ctl.ID,
-		Tab:          tab,
-		Query:        ctl.State.Query,
-		Results:      results,
-		Searching:    ctl.State.Searching,
-		SearchError:  ctl.State.SearchError,
-		SearchSource: searchSrcName,
-		Detail:       c.detailViewLocked(ctl),
-		Player:       pv,
-		Playlist:     pl,
+		Type:          "state",
+		CtlID:         ctl.ID,
+		Tab:           tab,
+		Query:         ctl.State.Query,
+		Results:       results,
+		Searching:     ctl.State.Searching,
+		SearchError:   ctl.State.SearchError,
+		SearchSource:  searchSrcName,
+		LegalAccepted: ctl.LegalAccepted,
+		Detail:        c.detailViewLocked(ctl),
+		Player:        pv,
+		Playlist:      pl,
 	}
 }
 
@@ -1652,7 +1663,23 @@ func (c *Core) HandleMVError(msg string) {
 func (c *Core) HandleCtlMsg(ctl *Ctl, m ctlMsg) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if m.Type != "accept_legal" && !ctl.LegalAccepted {
+		c.sendNoticeLocked(ctl, "请先阅读并同意 EULA 和免责声明", "error")
+		c.pushCtlLocked(ctl)
+		return
+	}
 	switch m.Type {
+	case "accept_legal":
+		if !ctl.LegalAccepted {
+			ctl.LegalAccepted = true
+			if c.legalAccepted == nil {
+				c.legalAccepted = map[int]bool{}
+			}
+			c.legalAccepted[ctl.ID] = true
+			c.saveLocked()
+			c.sendNoticeLocked(ctl, "已同意使用条款与免责声明", "success")
+		}
+		c.pushCtlLocked(ctl)
 	case "set_tab":
 		if m.Tab == "search" || m.Tab == "playlist" || m.Tab == "control" {
 			ctl.State.Tab = m.Tab

@@ -48,7 +48,7 @@ func LoadConfig() Config {
 		Width:        envInt("OWK_WIDTH", 1280),
 		Height:       envInt("OWK_HEIGHT", 720),
 		FPS:          envInt("OWK_FPS", 30),
-		IntroMs:      int64(envFloat("OWK_INTRO_SEC", 2.0) * 1000),
+		IntroMs:      int64(envFloat("OWK_INTRO_SEC", 10.0) * 1000),
 		VideoEncoder: envOr("OWK_VIDEO_ENCODER", "auto"),
 		MVSource:     mvSource,
 		LyricSource:  envOr("OWK_LYRIC_SOURCE", "netease"),

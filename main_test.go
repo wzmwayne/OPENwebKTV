@@ -789,3 +789,43 @@ func TestLegalPageEmbedded(t *testing.T) {
 		t.Fatalf("legal page missing source URL")
 	}
 }
+
+func TestLegalAcceptancePerControllerAndPersist(t *testing.T) {
+	cfg := testConfig(t)
+	core1, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core1.mu.Lock()
+	core1.tokens["tokA"] = 1
+	core1.tokens["tokB"] = 2
+	ctlA := core1.ensureCtlLocked(1, "tokA")
+	ctlB := core1.ensureCtlLocked(2, "tokB")
+	core1.mu.Unlock()
+
+	core1.HandleCtlMsg(ctlA, ctlMsg{Type: "set_tab", Tab: "control"})
+	if ctlA.State.Tab != "search" {
+		t.Fatalf("unaccepted controller should be blocked, tab=%q", ctlA.State.Tab)
+	}
+	core1.HandleCtlMsg(ctlA, ctlMsg{Type: "accept_legal"})
+	core1.HandleCtlMsg(ctlA, ctlMsg{Type: "set_tab", Tab: "control"})
+	if ctlA.State.Tab != "control" {
+		t.Fatalf("accepted controller should be allowed, tab=%q", ctlA.State.Tab)
+	}
+	if ctlB.LegalAccepted {
+		t.Fatal("acceptance must be per controller")
+	}
+
+	core2, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctlA2, ok := core2.ControllerByToken("tokA")
+	if !ok || !ctlA2.LegalAccepted {
+		t.Fatalf("accepted controller should persist: ok=%v accepted=%v", ok, ctlA2 != nil && ctlA2.LegalAccepted)
+	}
+	ctlB2, ok := core2.ControllerByToken("tokB")
+	if !ok || ctlB2.LegalAccepted {
+		t.Fatalf("other controller must still require acceptance")
+	}
+}

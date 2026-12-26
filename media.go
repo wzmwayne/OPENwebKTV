@@ -844,16 +844,23 @@ func (m *Media) composeMV(jobCtx context.Context, raw RawState, workDir, outPath
 	if pad < 12 {
 		pad = 12
 	}
+	if err := os.WriteFile(filepath.Join(workDir, "wm_top.txt"), []byte(watermarkTopText), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "wm_bottom.txt"), []byte(watermarkBottomText), 0o644); err != nil {
+		return err
+	}
 	filter := fmt.Sprintf(
 		"[0:v]scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=%d[base];[1:v]format=rgba,scale=%d:%d,colorchannelmixer=aa=%s[q]",
 		m.cfg.Width, m.cfg.Height, m.cfg.Width, m.cfg.Height, m.cfg.FPS,
 		qrSize, qrSize, qrOverlayAlpha,
 	)
 	if hasLyrics {
-		filter += ";[base]ass=lyrics.ass[ly];[ly][q]overlay=W-w-" + strconv.Itoa(pad) + ":" + strconv.Itoa(pad) + ",format=yuv420p[v]"
+		filter += ";[base]ass=lyrics.ass[ly];[ly][q]overlay=W-w-" + strconv.Itoa(pad) + ":" + strconv.Itoa(pad)
 	} else {
-		filter += ";[base][q]overlay=W-w-" + strconv.Itoa(pad) + ":" + strconv.Itoa(pad) + ",format=yuv420p[v]"
+		filter += ";[base][q]overlay=W-w-" + strconv.Itoa(pad) + ":" + strconv.Itoa(pad)
 	}
+	filter += watermarkDrawtexts(m.cfg, pad, "wm_top.txt", "wm_bottom.txt") + ",format=yuv420p[v]"
 	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-i", raw.Path, "-i", m.qrPath}
 	if !hasAudio {
 		args = append(args, "-f", "lavfi", "-t", durSec, "-i", "anullsrc=r=48000:cl=stereo")
@@ -917,7 +924,7 @@ func (m *Media) concatFinal(jobCtx context.Context, workDir, introPath, compPath
 func (m *Media) QRPath() string { return m.qrPath }
 
 func (m *Media) composeKey() string {
-	return fmt.Sprintf("v8|%s|%d|%d|%d|%d|%s|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.AssFont, m.mvSrc.Name(), m.cfg.VideoEncoder)
+	return fmt.Sprintf("v9|%s|%d|%d|%d|%d|%s|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.AssFont, m.mvSrc.Name(), m.cfg.VideoEncoder)
 }
 
 func (m *Media) ComposedURL(songID, rev string) string {
