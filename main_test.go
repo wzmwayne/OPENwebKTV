@@ -563,7 +563,7 @@ func TestBuildASSKeepsLineInGap(t *testing.T) {
 		t.Fatalf("active interval missing: %s", ass)
 	}
 	// 第一句唱完后（2s-3s 空隙）用暗色保持显示，不应为空
-	if !strings.Contains(ass, "0:00:02.00,0:00:03.00,Next,,0,0,0,,{\\fs130\\an1\\pos(40,345)\\fad(80,80)}第一句") {
+	if !strings.Contains(ass, "0:00:02.00,0:00:03.00,Next,,0,0,0,,{\\fs100\\an1\\pos(40,345)\\fad(80,80)}第一句") {
 		t.Fatalf("gap hold line missing: %s", ass)
 	}
 	// 第二句唱完后保持到结尾
@@ -836,4 +836,48 @@ func TestLegalAcceptancePerControllerAndPersist(t *testing.T) {
 	if !ok || ctlB2.LegalAccepted {
 		t.Fatalf("other controller must still require acceptance")
 	}
+}
+
+func TestShouldSkipFinalContextUpdate(t *testing.T) {
+	cfg := testConfig(t)
+	core, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTestSongs(core)
+	song := core.cat.Get("test-01")
+	other := core.cat.Get("test-02")
+	core.playlist = []string{song.ID, other.ID}
+	core.curIdx = 0
+	core.status = "playing"
+	tid := "src-a-word"
+	setFinal := func(id, track, status, stage, ctx string) {
+		core.media.mu.Lock()
+		core.media.final[id] = &FinalState{SongID: id, TrackID: track, Status: status, Stage: stage, ContextKey: ctx}
+		core.media.mu.Unlock()
+	}
+	newCtx := ComposeContext{Key: "new-context"}
+	oldCtx := ComposeContext{Key: "old-context"}
+
+	setFinal(song.ID, tid, "ready", "完成", "old-context")
+	if !core.shouldSkipFinalContextUpdateLocked(song, tid, newCtx) {
+		t.Fatal("current playing song should keep its final context")
+	}
+	setFinal(song.ID, "src-b-line", "ready", "完成", "old-context")
+	if core.shouldSkipFinalContextUpdateLocked(song, tid, newCtx) {
+		t.Fatal("current song with a changed lyric track must not be skipped")
+	}
+	setFinal(other.ID, tid, "processing", "合成歌词与画面", "old-context")
+	if !core.shouldSkipFinalContextUpdateLocked(other, tid, newCtx) {
+		t.Fatal("active comp stage should finish before intro refresh")
+	}
+	setFinal(other.ID, tid, "processing", "拼接片头", "old-context")
+	if core.shouldSkipFinalContextUpdateLocked(other, tid, newCtx) {
+		t.Fatal("active intro/concat stage should be interrupted and redone")
+	}
+	setFinal(other.ID, tid, "ready", "完成", "old-context")
+	if core.shouldSkipFinalContextUpdateLocked(other, tid, newCtx) {
+		t.Fatal("ready non-current song should be refreshed")
+	}
+	_ = oldCtx
 }

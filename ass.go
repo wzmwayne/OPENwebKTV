@@ -67,12 +67,12 @@ func assWrapPlain(text string, maxUnits float64) string {
 // buildASS 生成烧录进 MV 片段的 ASS 字幕。
 // 版式：两行左右排列（左上 + 右下），歌词行**交替作为焦点**：
 // 偶数行焦点在左上、下一句在右下；奇数行焦点在右下、下一句在左上。
-// 焦点与预览同字号（当前为旧的 2 倍大小，不再有大小差距）。长句自动插入 \N 换行。
+// 焦点与预览同字号（720p 约 100px）。长句自动插入 \N 换行。
 func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, fontName string) string {
 	if fontName == "" {
 		fontName = "Noto Sans CJK SC"
 	}
-	baseSize := height * 2 / 11 // 720p -> 约 130px，为此前 65px 的 2 倍
+	baseSize := height * 5 / 36 // 720p -> 约 100px，较之前的 130px 适当缩小
 	if baseSize < 32 {
 		baseSize = 32
 	}

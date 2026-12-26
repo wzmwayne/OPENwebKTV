@@ -731,6 +731,34 @@ func (c *Core) composeContextForSongLocked(songID string) ComposeContext {
 	return ComposeContext{Key: fmt.Sprintf("none|%s|p%d", songID, songPageNumber(c.cat.Get(songID))), List: titles, Next: ""}
 }
 
+// finalStageDependsOnPlaylistContext 判断当前成片阶段是否依赖播放列表上下文（片头/拼接）。
+// 元数据准备、合成歌词与画面不依赖播放列表上下文，不应因为它们而打断。
+func finalStageDependsOnPlaylistContext(stage string) bool {
+	return stage == "生成片头" || stage == "拼接片头" || strings.HasPrefix(stage, "生成片头") || strings.HasPrefix(stage, "拼接片头")
+}
+
+// shouldSkipFinalContextUpdateLocked 决定播放列表变化时是否暂缓当前歌曲的成片上下文更新：
+// 1. 正在播放/暂停的当前歌曲保持不变；
+// 2. 非当前歌曲若正在做与上下文无关的准备或合成，允许它完成，完成后由 notifyMedia 触发片头/拼接重做；
+// 3. 若正在生成片头/拼接片头，则返回 false，交给 Media.EnsureFinal 取消并重做。
+func (c *Core) shouldSkipFinalContextUpdateLocked(song *Song, tid string, ctx ComposeContext) bool {
+	if c.media == nil || song == nil {
+		return false
+	}
+	fs := c.media.FinalState(song.ID)
+	if fs.Status == "" {
+		return false
+	}
+	isCurrent := c.curIdx >= 0 && c.curIdx < len(c.playlist) && c.playlist[c.curIdx] == song.ID
+	if isCurrent && (c.status == "playing" || c.status == "paused") {
+		return fs.TrackID == tid && (fs.Status == "ready" || fs.Status == "processing" || fs.Status == "pending")
+	}
+	if fs.Status == "processing" && fs.TrackID == tid && fs.ContextKey != ctx.Key && !finalStageDependsOnPlaylistContext(fs.Stage) {
+		return true
+	}
+	return false
+}
+
 func (c *Core) ensureFinalForSongLocked(song *Song) {
 	if song == nil {
 		return
@@ -742,7 +770,11 @@ func (c *Core) ensureFinalForSongLocked(song *Song) {
 	if tid == "" {
 		return
 	}
-	c.media.EnsureFinal(song, tid, c.composeContextForSongLocked(song.ID))
+	ctx := c.composeContextForSongLocked(song.ID)
+	if c.shouldSkipFinalContextUpdateLocked(song, tid, ctx) {
+		return
+	}
+	c.media.EnsureFinal(song, tid, ctx)
 }
 
 func (c *Core) ensureFinalAtLocked(idx int) {
@@ -760,7 +792,11 @@ func (c *Core) ensureFinalAtLocked(idx int) {
 	if tid == "" {
 		return
 	}
-	c.media.EnsureFinal(song, tid, c.composeContextAtLocked(idx))
+	ctx := c.composeContextAtLocked(idx)
+	if c.shouldSkipFinalContextUpdateLocked(song, tid, ctx) {
+		return
+	}
+	c.media.EnsureFinal(song, tid, ctx)
 }
 
 // ensureSongInfoAsyncLocked 获取 B 站视频分 P 信息（每个视频只拉一次；失败 30 秒后可重试）。
@@ -1038,7 +1074,17 @@ func (c *Core) ensureTopLocked() {
 	if n > 3 {
 		n = 3
 	}
-	for i := 0; i < n; i++ {
+	for i := 0; i < len(c.playlist); i++ {
+		if i >= n {
+			// 前 3 首始终预处理；其余歌曲只有在已有成片状态时才更新片头/拼接，
+			// 避免为整个播放列表启动新的下载或合成。
+			if c.media == nil {
+				continue
+			}
+			if c.media.FinalState(c.playlist[i]).Status == "" {
+				continue
+			}
+		}
 		c.ensureFinalAtLocked(i)
 	}
 }
@@ -1137,6 +1183,10 @@ func (c *Core) playlistViewLocked() []PlaylistView {
 		fs := c.media.FinalState(id)
 		status, stage, errStr, finalDur, progress := "pending", "排队中", "", int64(0), 0
 		matched := fs.TrackID == desired && desired != "" && fs.ContextKey == ctx.Key
+		if !matched && i == c.curIdx && (c.status == "playing" || c.status == "paused") && fs.TrackID == desired && fs.Status == "ready" && c.loadedSong == id && c.loadedRev == fs.Rev {
+			// 当前播放的成片上下文被冻结：播放列表变化不重做片头，列表仍显示成片就绪。
+			matched = true
+		}
 		if matched && fs.Status == "ready" {
 			status, stage, finalDur, progress = "ready", "完成", fs.DurMs, 100
 		} else if matched && fs.Status == "failed" {
@@ -1543,6 +1593,18 @@ func (c *Core) notifyMedia(songID string) {
 						c.broadcastPlayerLocked()
 					}
 				}
+			}
+		}
+	}
+	if song := c.cat.Get(songID); song != nil && c.inPlaylistLocked(songID) {
+		isCurrentPlaying := c.curIdx >= 0 && c.curIdx < len(c.playlist) && c.playlist[c.curIdx] == songID && (c.status == "playing" || c.status == "paused")
+		if !isCurrentPlaying {
+			desired := c.desiredTrackIDLocked(song)
+			ctx := c.composeContextForSongLocked(songID)
+			fs := c.media.FinalState(songID)
+			if desired != "" && fs.Status == "ready" && fs.TrackID == desired && fs.ContextKey != ctx.Key {
+				// 元数据/合成阶段完成后才拿到新上下文：复用 comp，重新生成片头并拼接。
+				c.ensureFinalForSongLocked(song)
 			}
 		}
 	}
