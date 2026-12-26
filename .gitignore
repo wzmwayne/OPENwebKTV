@@ -1,0 +1,11 @@
+# owk 二进制 / 构建产物
+/owk
+*.test
+*.out
+
+# 运行时数据（媒体、状态、cookie 等）
+/data/
+
+# Go / 编辑器
+*.log
+.DS_Store

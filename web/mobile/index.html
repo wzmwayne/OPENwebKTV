@@ -1,0 +1,700 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>OwK 控制端</title>
+<link rel="stylesheet" href="/static/noll-ui.min.css">
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--mdst-color-bg); color: var(--mdst-color-fg); }
+  .hidden { display: none !important; }
+  button, input { font-family: inherit; }
+  .app { min-height: 100vh; display: flex; flex-direction: column; max-width: 56rem; margin: 0 auto; }
+  .app-header { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: var(--mdst-space-2); padding: var(--mdst-space-2) var(--mdst-space-4); background: var(--mdst-color-bg); border-bottom: var(--mdst-border-width) solid var(--mdst-color-border); }
+  .brand { display: flex; align-items: baseline; gap: var(--mdst-space-2); }
+  .brand-mark { font-weight: 700; font-size: 1.15rem; letter-spacing: -0.02em; }
+  .brand-sub { color: var(--mdst-color-muted); font-size: var(--mdst-text-xs); }
+  .header-tags { display: flex; gap: var(--mdst-space-1); flex-wrap: wrap; justify-content: flex-end; }
+  .content { flex: 1; width: 100%; padding: var(--mdst-space-4); padding-bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
+  .view { width: 100%; }
+  .view-inner { display: flex; flex-direction: column; gap: var(--mdst-space-4); }
+  .search-bar { display: flex; gap: var(--mdst-space-2); align-items: stretch; }
+  .search-bar .mdst-input { flex: 1; min-width: 0; }
+  .hint-line { font-size: var(--mdst-text-xs); line-height: 1.5; }
+  .result-list, .option-list, .playlist-box { display: flex; flex-direction: column; gap: var(--mdst-space-3); }
+  .result-card { cursor: pointer; }
+  .result-body { display: flex; align-items: center; justify-content: space-between; gap: var(--mdst-space-3); }
+  .result-main { min-width: 0; }
+  .result-title { font-weight: 600; overflow-wrap: anywhere; }
+  .result-meta { font-size: var(--mdst-text-sm); margin-top: 0.15rem; }
+  .result-actions { display: flex; gap: var(--mdst-space-2); align-items: center; flex-shrink: 0; }
+  .detail-head { display: flex; gap: var(--mdst-space-3); align-items: flex-start; flex-wrap: wrap; }
+  .detail-title-wrap { min-width: 0; flex: 1; }
+  .detail-title { margin: 0; font-size: 1.3rem; line-height: 1.3; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+  .detail-meta { font-size: var(--mdst-text-sm); margin-top: 0.25rem; }
+  .preview-video { width: 100%; aspect-ratio: 16 / 9; background: #000; display: block; }
+  .preview-placeholder { padding: var(--mdst-space-6) var(--mdst-space-4); text-align: center; min-height: 10rem; display: flex; align-items: center; justify-content: center; gap: var(--mdst-space-2); }
+  .lyric-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--mdst-space-2); flex-wrap: wrap; }
+  .preview-source { font-weight: 600; }
+  .tag-row { display: flex; flex-wrap: wrap; gap: var(--mdst-space-1); }
+  .lyric-scroller { height: 11.5rem; overflow-y: auto; overflow-x: hidden; padding: var(--mdst-space-3) var(--mdst-space-4); display: flex; flex-direction: column; gap: var(--mdst-space-2); position: relative; scrollbar-width: thin; }
+  .lyric-line { font-size: 1rem; line-height: 1.55; color: var(--mdst-color-muted); transition: color 0.12s linear, transform 0.12s linear; transform-origin: left center; }
+  .lyric-line.active { color: var(--mdst-color-fg); font-weight: 700; transform: scale(1.06); }
+  .lyric-word { color: inherit; }
+  .lyric-line.active .lyric-word { color: var(--mdst-color-muted); }
+  .lyric-line.active .lyric-word.sung { color: var(--mdst-color-fg); }
+  .lyric-line.active .lyric-word.current { color: var(--mdst-color-warning); }
+  .section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--mdst-space-2); margin-top: var(--mdst-space-1); }
+  .section-title { margin: 0; font-size: 1.05rem; }
+  .section-count { font-weight: 400; font-size: var(--mdst-text-sm); }
+  .lyric-option.selected { background: var(--mdst-color-subtle); }
+  .option-head { display: flex; justify-content: space-between; gap: var(--mdst-space-2); align-items: flex-start; flex-wrap: wrap; }
+  .option-source { font-weight: 600; overflow-wrap: anywhere; }
+  .option-meta { font-size: var(--mdst-text-xs); margin-top: 0.3rem; }
+  .option-actions { display: flex; gap: var(--mdst-space-2); flex-wrap: wrap; }
+  .detail-actions { display: flex; margin-top: var(--mdst-space-1); }
+  .detail-actions .mdst-button { width: 100%; }
+  .playlist-item.current { background: var(--mdst-color-subtle); }
+  .playlist-body { display: flex; align-items: flex-start; gap: var(--mdst-space-3); }
+  .playlist-index { font-family: var(--mdst-font-mono); color: var(--mdst-color-muted); font-size: var(--mdst-text-sm); min-width: 1.5rem; padding-top: 0.15rem; }
+  .playlist-main { flex: 1; min-width: 0; }
+  .playlist-title { font-weight: 600; overflow-wrap: anywhere; }
+  .playlist-meta { font-size: var(--mdst-text-sm); margin-top: 0.15rem; display: flex; flex-wrap: wrap; gap: var(--mdst-space-1); align-items: center; }
+  .playlist-actions { display: flex; gap: var(--mdst-space-1); flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
+  .playlist-error { color: var(--mdst-color-danger); font-size: var(--mdst-text-xs); margin-top: 0.3rem; overflow-wrap: anywhere; }
+  .empty-state { padding: var(--mdst-space-6) var(--mdst-space-4); text-align: center; border: 1px dashed var(--mdst-color-border); }
+  .control-now .mdst-card__header { display: flex; justify-content: space-between; align-items: center; gap: var(--mdst-space-2); flex-wrap: wrap; }
+  .ctrl-title { font-size: 1.35rem; font-weight: 700; overflow-wrap: anywhere; }
+  .ctrl-artist { font-size: var(--mdst-text-sm); margin-top: 0.15rem; }
+  .seek-wrap { margin-top: var(--mdst-space-4); display: flex; flex-direction: column; gap: var(--mdst-space-1); }
+  .seek-range { width: 100%; }
+  .seek-times { display: flex; justify-content: space-between; font-size: var(--mdst-text-xs); color: var(--mdst-color-muted); }
+  .control-buttons { display: grid; grid-template-columns: 1fr 1.3fr 1fr; gap: var(--mdst-space-2); }
+  .ctrl-btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.35em; }
+  .ico { width: 1.05em; height: 1.05em; display: inline-block; flex: 0 0 auto; fill: currentColor; vertical-align: middle; }
+  .ico--stroke { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .control-buttons .mdst-button { min-width: 0; padding-left: 0.4rem; padding-right: 0.4rem; }
+  .control-now .mdst-banner { margin-top: var(--mdst-space-3); }
+  .tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; background: var(--mdst-color-surface); border-top: var(--mdst-border-width) solid var(--mdst-color-border); padding: var(--mdst-space-2) var(--mdst-space-3) calc(var(--mdst-space-2) + env(safe-area-inset-bottom)); }
+  .tabbar-inner { max-width: 56rem; margin: 0 auto; display: flex; gap: var(--mdst-space-2); }
+  .tab-btn { flex: 1; }
+  .tab-btn[aria-pressed="true"] { background: var(--mdst-color-fg); color: var(--mdst-color-bg); box-shadow: none; }
+  .owk-toast { position: fixed; left: 50%; bottom: calc(4.5rem + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60; max-width: 92vw; width: max-content; box-shadow: var(--mdst-shadow); }
+  @media (max-width: 480px) { .content { padding: var(--mdst-space-3); padding-bottom: calc(4.5rem + env(safe-area-inset-bottom)); } }
+</style>
+</head>
+<body class="mdst-ui">
+<div class="app">
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-mark">OwK</span>
+      <span class="brand-sub">OPENwebKTV</span>
+    </div>
+    <div class="header-tags">
+      <span id="ctlTag" class="mdst-tag mdst-tag--subtle">控制端 #–</span>
+      <span id="connTag" class="mdst-tag mdst-danger">连接中</span>
+    </div>
+  </header>
+
+  <main class="content">
+    <section id="view-search" class="view">
+      <div id="searchRoot" class="view-inner">
+        <form id="searchForm" class="search-bar" autocomplete="off">
+          <input id="searchInput" class="mdst-input" type="search" placeholder="搜索歌曲 / 歌手（演示曲库）" autocomplete="off" />
+          <button type="submit" class="mdst-button mdst-button--solid">搜索</button>
+        </form>
+        <div class="hint-line mdst-muted"><span id="searchHint">空查询显示全部演示歌曲</span></div>
+        <div id="results" class="result-list"></div>
+      </div>
+
+      <div id="detailRoot" class="view-inner hidden">
+        <div class="detail-head">
+          <button id="backBtn" type="button" class="mdst-button mdst-button--borderless mdst-button--sm ctrl-btn"><svg class="ico ico--stroke" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg><span>返回搜索</span></button>
+          <div class="detail-title-wrap">
+            <h1 id="detailTitle" class="detail-title"></h1>
+            <div id="detailMeta" class="mdst-muted detail-meta"></div>
+          </div>
+        </div>
+        <div class="mdst-card mdst-card--flush preview-card">
+          <video id="previewVideo" class="preview-video" controls playsinline preload="metadata"></video>
+          <div id="previewPlaceholder" class="preview-placeholder mdst-muted"></div>
+        </div>
+        <div class="mdst-card lyric-card">
+          <div class="mdst-card__header lyric-card-head">
+            <div class="lyric-card-title"><span class="mdst-muted">歌词预览</span> <span id="previewSourceName" class="preview-source"></span></div>
+            <div id="previewSourceTags" class="tag-row"></div>
+          </div>
+          <div id="lyricScroller" class="lyric-scroller"></div>
+        </div>
+        <div class="section-head">
+          <h2 class="section-title">歌词来源</h2>
+          <button id="autoBtn" type="button" class="mdst-button mdst-button--sm">自动选择最优</button>
+        </div>
+        <div id="lyricOptions" class="option-list"></div>
+        <div class="detail-actions">
+          <button id="addPlaylistBtn" type="button" class="mdst-button mdst-button--solid mdst-button--lg">加入播放列表</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-playlist" class="view hidden">
+      <div class="view-inner">
+        <div class="section-head">
+          <h2 class="section-title">播放列表 <span id="playlistCount" class="mdst-muted section-count"></span></h2>
+          <button id="clearPlaylistBtn" type="button" class="mdst-button mdst-button--sm mdst-danger">清空</button>
+        </div>
+        <div class="hint-line mdst-muted">前 3 首会自动预处理成片（片头 + 歌词 + MV + 二维码 + 片尾）。</div>
+        <div id="playlistBox" class="playlist-box"></div>
+      </div>
+    </section>
+
+    <section id="view-control" class="view hidden">
+      <div class="view-inner">
+        <div class="mdst-card control-now">
+          <div class="mdst-card__header control-head">
+            <div class="control-now-label mdst-muted">当前播放</div>
+            <div id="ctrlTags" class="tag-row"></div>
+          </div>
+          <div class="mdst-card__body">
+            <div id="ctrlTitle" class="ctrl-title">暂无播放</div>
+            <div id="ctrlArtist" class="mdst-muted ctrl-artist"></div>
+            <div id="blockedBanner" class="mdst-banner mdst-warning hidden">MV 等待用户按键 / 点击屏幕开始播放</div>
+            <div id="ctrlError" class="mdst-banner mdst-danger hidden"></div>
+            <div class="seek-wrap">
+              <input id="seek" class="mdst-input seek-range" type="range" min="0" max="1" step="100" value="0" />
+              <div class="seek-times mdst-mono"><span id="posLabel">00:00</span><span id="durLabel">00:00</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="control-buttons">
+          <button id="prevBtn" type="button" class="mdst-button mdst-button--lg ctrl-btn"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="2.4" height="14" rx="1"/><path d="M19 6.2v11.6a.8.8 0 0 1-1.28.64L9.6 12.64a.8.8 0 0 1 0-1.28l8.12-5.8A.8.8 0 0 1 19 6.2z"/></svg><span>上一首</span></button>
+          <button id="toggleBtn" type="button" class="mdst-button mdst-button--solid mdst-button--lg ctrl-btn"><svg id="iconPlay" class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.53.85l10-6.5a1 1 0 0 0 0-1.7l-10-6.5A1 1 0 0 0 8 5.5z"/></svg><svg id="iconPause" class="ico hidden" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></svg><span id="toggleLabel">播放</span></button>
+          <button id="nextBtn" type="button" class="mdst-button mdst-button--lg ctrl-btn"><span>下一首</span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="17.6" y="5" width="2.4" height="14" rx="1"/><path d="M5 6.2v11.6a.8.8 0 0 0 1.28.64l8.12-5.8a.8.8 0 0 0 0-1.28L6.28 5.56A.8.8 0 0 0 5 6.2z"/></svg></button>
+        </div>
+        <div class="hint-line mdst-muted">所有操作由服务端状态机驱动；多个控制端共享同一个播放器。</div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar" aria-label="主导航">
+    <div class="tabbar-inner">
+      <button type="button" class="tab-btn mdst-button" data-tab="search" aria-pressed="true">搜索</button>
+      <button type="button" class="tab-btn mdst-button" data-tab="playlist" aria-pressed="false">播放列表</button>
+      <button type="button" class="tab-btn mdst-button" data-tab="control" aria-pressed="false">控制</button>
+    </div>
+  </nav>
+  <div id="toast" class="mdst-banner owk-toast hidden" role="status"></div>
+</div>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var ws = null;
+  var snap = null;
+  var player = null;
+  var previewKey = '';
+  var previewLines = [];
+  var lyricEls = [];
+  var activeLine = -1;
+  var previewVideoSong = '';
+  var previewVideoUrl = '';
+  var detailSongId = '';
+  var draggingSeek = false;
+  var dragTimer = 0;
+  var toastTimer = 0;
+  var searchTimer = 0;
+  var lastPlayerKey = '';
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function fmtTime(ms) {
+    ms = Math.max(0, Math.round(Number(ms) || 0));
+    var total = Math.floor(ms / 1000);
+    var m = Math.floor(total / 60);
+    var s = total % 60;
+    return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+  }
+
+  function send(obj) {
+    if (ws && ws.readyState === 1) {
+      try { ws.send(JSON.stringify(obj)); } catch (e) {}
+    }
+  }
+
+  function showToast(text, level) {
+    var el = $('toast');
+    el.textContent = text;
+    var tone = level === 'error' ? 'danger' : (level === 'success' ? 'success' : 'info');
+    el.className = 'mdst-banner owk-toast mdst-' + tone;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.add('hidden'); }, 2600);
+  }
+
+  function setConn(on) {
+    var el = $('connTag');
+    el.textContent = on ? '已连接' : '重连中…';
+    el.className = 'mdst-tag ' + (on ? 'mdst-success' : 'mdst-danger');
+  }
+
+  function handleMessage(msg) {
+    if (msg.type === 'state') {
+      snap = msg;
+      player = msg.player;
+      render();
+    } else if (msg.type === 'player') {
+      player = msg.player;
+      if (snap) snap.player = player;
+      applyPlayer();
+    } else if (msg.type === 'notice') {
+      showToast(msg.text, msg.level);
+    }
+  }
+
+  function connect() {
+    var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(proto + '//' + location.host + '/ws/mobile');
+    ws.onopen = function () { setConn(true); };
+    ws.onclose = function () { setConn(false); setTimeout(connect, 1000); };
+    ws.onerror = function () { try { ws.close(); } catch (e) {} };
+    ws.onmessage = function (ev) {
+      var msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      handleMessage(msg);
+    };
+  }
+
+  function render() {
+    if (!snap) return;
+    $('ctlTag').textContent = '控制端 #' + snap.ctlId;
+    var tabs = document.querySelectorAll('.tab-btn');
+    for (var i = 0; i < tabs.length; i++) {
+      var on = tabs[i].getAttribute('data-tab') === snap.tab;
+      tabs[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    $('view-search').classList.toggle('hidden', snap.tab !== 'search');
+    $('view-playlist').classList.toggle('hidden', snap.tab !== 'playlist');
+    $('view-control').classList.toggle('hidden', snap.tab !== 'control');
+    var input = $('searchInput');
+    if (document.activeElement !== input && input.value !== (snap.query || '')) input.value = snap.query || '';
+    $('searchHint').textContent = (snap.query || '').trim() ? '匹配「' + snap.query + '」' : '空查询显示全部演示歌曲';
+    renderResults(snap.results || []);
+    renderDetail(snap.detail || null);
+    renderPlaylist(snap.playlist || []);
+    renderControl();
+    lastPlayerKey = player ? (player.status + '|' + player.index + '|' + player.queueLen) : '';
+  }
+
+  function applyPlayer() {
+    if (!player) return;
+    renderControl();
+    var key = player.status + '|' + player.index + '|' + player.queueLen;
+    if (snap && key !== lastPlayerKey) {
+      lastPlayerKey = key;
+      renderPlaylist(snap.playlist || []);
+    }
+  }
+
+  function renderResults(results) {
+    var box = $('results');
+    if (!results.length) {
+      box.innerHTML = '<div class="empty-state mdst-muted">没有找到相关歌曲</div>';
+      return;
+    }
+    var html = '';
+    for (var i = 0; i < results.length; i++) {
+      var r = results[i];
+      if (r.pinned) {
+        html += '<div class="mdst-card mdst-card--interactive result-card" data-add-song="' + esc(r.id) + '" role="button" tabindex="0">' +
+          '<div class="mdst-card__body result-body">' +
+            '<div class="result-main"><div class="result-title">' + esc(r.title) + ' <span class="mdst-tag mdst-warning mdst-tag--sm">点过</span></div>' +
+            '<div class="mdst-muted result-meta">' + esc(r.artist) + ' · ' + fmtTime(r.durationMs) + ' · 点击直接加入播放队列</div></div>' +
+            '<div class="result-actions"><button type="button" class="mdst-button mdst-button--sm mdst-button--borderless" data-open-song="' + esc(r.id) + '">详情</button></div>' +
+          '</div></div>';
+      } else {
+        html += '<div class="mdst-card mdst-card--interactive result-card" data-open-song="' + esc(r.id) + '" role="button" tabindex="0">' +
+          '<div class="mdst-card__body result-body">' +
+            '<div class="result-main"><div class="result-title">' + esc(r.title) + '</div>' +
+            '<div class="mdst-muted result-meta">' + esc(r.artist) + ' · ' + fmtTime(r.durationMs) + '</div></div>' +
+            '<div class="result-actions"><span class="mdst-tag mdst-tag--subtle">查看</span></div>' +
+          '</div></div>';
+      }
+    }
+    box.innerHTML = html;
+  }
+
+  function stopPreviewVideo() {
+    var video = $('previewVideo');
+    try { video.pause(); } catch (e) {}
+    if (previewVideoSong !== '' || video.getAttribute('src')) {
+      video.removeAttribute('src');
+      video.load();
+    }
+    previewVideoSong = '';
+    previewVideoUrl = '';
+    previewKey = '';
+    previewLines = [];
+    lyricEls = [];
+    activeLine = -1;
+    $('lyricScroller').innerHTML = '';
+  }
+
+  function renderDetail(d) {
+    if (!d) {
+      $('searchRoot').classList.remove('hidden');
+      $('detailRoot').classList.add('hidden');
+      if (detailSongId !== '') stopPreviewVideo();
+      detailSongId = '';
+      return;
+    }
+    $('searchRoot').classList.add('hidden');
+    $('detailRoot').classList.remove('hidden');
+    detailSongId = d.songId;
+    $('detailTitle').textContent = d.title;
+    $('detailMeta').textContent = d.artist + ' · MV ' + fmtTime(d.durationMs);
+    renderPreviewVideo(d);
+
+    var opt = null;
+    for (var i = 0; i < d.options.length; i++) {
+      if (d.options[i].id === d.previewTrackId) { opt = d.options[i]; break; }
+    }
+    $('previewSourceName').textContent = opt ? opt.source : '—';
+    $('previewSourceTags').innerHTML = opt ? buildPreviewTags(opt) : '';
+    var key = d.songId + '|' + d.previewTrackId;
+    if (key !== previewKey) {
+      previewKey = key;
+      rebuildLyrics(opt);
+    }
+    renderLyricOptions(d);
+
+    var autoBtn = $('autoBtn');
+    var autoActive = d.selectionSetting === '';
+    autoBtn.classList.toggle('mdst-button--solid', autoActive);
+    autoBtn.textContent = autoActive ? '自动选择最优（当前）' : '自动选择最优';
+    var addBtn = $('addPlaylistBtn');
+    addBtn.disabled = !!d.inPlaylist;
+    addBtn.textContent = d.inPlaylist ? '已在播放列表中' : '加入播放列表';
+  }
+
+  function buildPreviewTags(o) {
+    var h = '<span class="mdst-tag ' + (o.hasWord ? 'mdst-success' : 'mdst-tag--muted') + '">' + (o.hasWord ? '逐字' : '逐行') + '</span>';
+    h += '<span class="mdst-tag mdst-tag--subtle">与 MV 时差 ' + ((o.diffMs || 0) / 1000).toFixed(1) + 's</span>';
+    if (o.auto) h += '<span class="mdst-tag mdst-warning">自动最优</span>';
+    return h;
+  }
+
+  function renderPreviewVideo(d) {
+    var video = $('previewVideo');
+    var ph = $('previewPlaceholder');
+    if (d.mvStatus === 'ready' && d.mvUrl) {
+      ph.classList.add('hidden');
+      video.classList.remove('hidden');
+      if (previewVideoSong !== d.songId || previewVideoUrl !== d.mvUrl) {
+        previewVideoSong = d.songId;
+        previewVideoUrl = d.mvUrl;
+        video.src = d.mvUrl;
+        video.load();
+      }
+    } else {
+      try { video.pause(); } catch (e) {}
+      if (previewVideoSong !== '' || video.getAttribute('src')) {
+        video.removeAttribute('src');
+        video.load();
+        previewVideoSong = '';
+        previewVideoUrl = '';
+      }
+      video.classList.add('hidden');
+      ph.classList.remove('hidden');
+      if (d.mvStatus === 'failed') {
+        ph.textContent = 'MV 预览生成失败：' + (d.mvError || '未知错误');
+      } else {
+        ph.innerHTML = '<span class="mdst-spinner"></span> MV 预览生成中…';
+      }
+    }
+  }
+
+  function rebuildLyrics(opt) {
+    var scroller = $('lyricScroller');
+    activeLine = -1;
+    lyricEls = [];
+    if (!opt || !opt.lines || !opt.lines.length) {
+      previewLines = [];
+      scroller.innerHTML = '<div class="mdst-muted">该来源暂无歌词</div>';
+      return;
+    }
+    previewLines = opt.lines;
+    var html = '';
+    for (var i = 0; i < opt.lines.length; i++) {
+      var line = opt.lines[i];
+      var inner = '';
+      if (line.words && line.words.length) {
+        for (var j = 0; j < line.words.length; j++) {
+          var w = line.words[j];
+          inner += '<span class="lyric-word" data-t="' + w.t + '" data-end="' + (w.t + w.d) + '">' + esc(w.text) + '</span>';
+        }
+      } else {
+        inner = esc(line.text || '');
+      }
+      html += '<div class="lyric-line" data-i="' + i + '">' + inner + '</div>';
+    }
+    scroller.innerHTML = html;
+    lyricEls = Array.prototype.slice.call(scroller.querySelectorAll('.lyric-line'));
+  }
+
+  function scrollLineIntoView(el) {
+    var scroller = $('lyricScroller');
+    var sRect = scroller.getBoundingClientRect();
+    var r = el.getBoundingClientRect();
+    var top = scroller.scrollTop + (r.top - sRect.top) - scroller.clientHeight / 2 + r.height / 2;
+    scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  }
+
+  function tickLyrics() {
+    var video = $('previewVideo');
+    if (snap && snap.detail && previewLines.length && lyricEls.length && !$('detailRoot').classList.contains('hidden')) {
+      var t = (video.currentTime || 0) * 1000;
+      var idx = -1;
+      for (var i = 0; i < previewLines.length; i++) {
+        if (previewLines[i].start <= t) idx = i;
+        else break;
+      }
+      if (idx !== activeLine) {
+        if (activeLine >= 0 && lyricEls[activeLine]) lyricEls[activeLine].classList.remove('active');
+        activeLine = idx;
+        if (idx >= 0 && lyricEls[idx]) {
+          lyricEls[idx].classList.add('active');
+          scrollLineIntoView(lyricEls[idx]);
+        }
+      }
+      if (idx >= 0 && lyricEls[idx]) {
+        var words = lyricEls[idx].querySelectorAll('.lyric-word');
+        for (var k = 0; k < words.length; k++) {
+          var el = words[k];
+          var st = Number(el.getAttribute('data-t'));
+          var en = Number(el.getAttribute('data-end'));
+          el.classList.toggle('sung', t >= st);
+          el.classList.toggle('current', t >= st && t < en);
+        }
+      }
+    }
+    requestAnimationFrame(tickLyrics);
+  }
+
+  function renderLyricOptions(d) {
+    var box = $('lyricOptions');
+    var html = '';
+    for (var i = 0; i < d.options.length; i++) {
+      var o = d.options[i];
+      var isPreview = o.id === d.previewTrackId;
+      var tags = '<span class="mdst-tag ' + (o.hasWord ? 'mdst-success' : 'mdst-tag--muted') + '">' + (o.hasWord ? '逐字' : '逐行') + '</span>';
+      tags += '<span class="mdst-tag mdst-tag--subtle">时差 ' + ((o.diffMs || 0) / 1000).toFixed(1) + 's</span>';
+      if (o.auto) tags += '<span class="mdst-tag mdst-warning">自动最优</span>';
+      if (o.selected) tags += '<span class="mdst-tag mdst-tag--solid">当前使用</span>';
+      var meta = '排序 #' + o.rank + ' · ' + ((o.lines && o.lines.length) || 0) + ' 行';
+      if (o.offsetMs) meta += ' · 偏移 ' + (o.offsetMs > 0 ? '+' : '') + (o.offsetMs / 1000).toFixed(1) + 's';
+      html += '<div class="mdst-card lyric-option' + (o.selected ? ' selected' : '') + '">' +
+        '<div class="mdst-card__body">' +
+          '<div class="option-head"><div class="option-source">' + esc(o.source) + '</div><div class="tag-row">' + tags + '</div></div>' +
+          '<div class="option-meta mdst-muted">' + meta + '</div>' +
+        '</div>' +
+        '<div class="mdst-card__footer option-actions">' +
+          '<button type="button" class="mdst-button mdst-button--sm' + (isPreview ? ' mdst-button--solid' : '') + '" data-preview="' + esc(o.id) + '">' + (isPreview ? '预览中' : '预览') + '</button>' +
+          '<button type="button" class="mdst-button mdst-button--sm' + (o.selected ? '' : ' mdst-button--solid') + '" data-select="' + esc(o.id) + '"' + (o.selected ? ' disabled' : '') + '>' + (o.selected ? '已选择' : '使用此歌词') + '</button>' +
+        '</div></div>';
+    }
+    box.innerHTML = html;
+  }
+
+  function renderPlaylist(pl) {
+    var box = $('playlistBox');
+    $('playlistCount').textContent = '· ' + pl.length + ' 首';
+    $('clearPlaylistBtn').disabled = pl.length === 0;
+    if (!pl.length) {
+      box.innerHTML = '<div class="empty-state mdst-muted">播放列表是空的，去“搜索”里点歌吧。</div>';
+      return;
+    }
+    var curIdx = player ? player.index : -1;
+    var pStatus = player ? player.status : '';
+    var html = '';
+    for (var i = 0; i < pl.length; i++) {
+      var it = pl[i];
+      var isCurrent = it.index === curIdx;
+      var tags = '';
+      if (isCurrent) {
+        var label = pStatus === 'playing' ? '播放中' : pStatus === 'paused' ? '已暂停' : pStatus === 'preparing' ? '准备中' : pStatus === 'error' ? '播放出错' : '当前';
+        var tone = pStatus === 'error' ? 'mdst-danger' : 'mdst-success';
+        tags += '<span class="mdst-tag ' + tone + '">' + label + '</span>';
+      }
+      if (it.mediaStatus === 'ready') {
+        tags += '<span class="mdst-tag mdst-tag--subtle">已合成 ' + fmtTime(it.finalDurMs || it.durationMs) + '</span>';
+      } else if (it.mediaStatus === 'processing' || it.mediaStatus === 'pending') {
+        tags += '<span class="mdst-tag mdst-warning">' + esc(it.mediaStage || (it.mediaStatus === 'pending' ? '排队中' : '处理中')) + '</span>';
+      } else if (it.mediaStatus === 'failed') {
+        tags += '<span class="mdst-tag mdst-danger">合成失败</span>';
+      }
+      var errHtml = it.mediaStatus === 'failed' && it.mediaError ? '<div class="playlist-error">' + esc(it.mediaError) + '</div>' : '';
+      html += '<div class="mdst-card playlist-item' + (isCurrent ? ' current' : '') + '">' +
+        '<div class="mdst-card__body playlist-body">' +
+          '<div class="playlist-index">' + (i + 1) + '</div>' +
+          '<div class="playlist-main">' +
+            '<div class="playlist-title">' + esc(it.title) + '</div>' +
+            '<div class="playlist-meta mdst-muted">' + esc(it.artist) + ' · MV ' + fmtTime(it.durationMs) + ' ' + tags + '</div>' +
+            errHtml +
+          '</div>' +
+          '<div class="playlist-actions">' +
+            '<button type="button" class="mdst-button mdst-button--sm mdst-button--solid" data-play-index="' + it.index + '">播放</button>' +
+            '<button type="button" class="mdst-button mdst-button--sm mdst-danger" data-remove-index="' + it.index + '">移除</button>' +
+          '</div>' +
+        '</div></div>';
+    }
+    box.innerHTML = html;
+  }
+
+  function renderControl() {
+    if (!player) return;
+    var p = player;
+    var statusMap = { idle: '空闲', preparing: '预处理中', playing: '播放中', paused: '已暂停', error: '播放出错' };
+    var tone = p.status === 'playing' ? 'mdst-success' : p.status === 'error' ? 'mdst-danger' : p.status === 'paused' ? 'mdst-warning' : 'mdst-tag--subtle';
+    var tags = '<span class="mdst-tag ' + tone + '">' + (statusMap[p.status] || p.status) + '</span>';
+    tags += '<span class="mdst-tag ' + (p.mvConnected ? 'mdst-tag--subtle' : 'mdst-danger') + '">' + (p.mvConnected ? 'MV 已连接' : 'MV 未连接') + '</span>';
+    if (p.mvBlocked) tags += '<span class="mdst-tag mdst-warning">等待按键</span>';
+    $('ctrlTags').innerHTML = tags;
+    if (p.current) {
+      $('ctrlTitle').textContent = p.current.title;
+      $('ctrlArtist').textContent = p.current.artist + ' · 第 ' + (p.current.index + 1) + ' 首';
+    } else {
+      $('ctrlTitle').textContent = '暂无播放';
+      $('ctrlArtist').textContent = p.queueLen > 0 ? '播放列表中有 ' + p.queueLen + ' 首，点击播放开始' : '播放列表为空';
+    }
+    $('blockedBanner').classList.toggle('hidden', !p.mvBlocked);
+    var errBox = $('ctrlError');
+    if (p.error) {
+      errBox.textContent = p.error;
+      errBox.classList.remove('hidden');
+    } else {
+      errBox.classList.add('hidden');
+    }
+    var seek = $('seek');
+    var max = Math.max(0, p.durationMs || 0);
+    seek.max = String(max > 0 ? max : 1);
+    if (!draggingSeek) {
+      seek.value = String(Math.min(Math.max(0, p.positionMs || 0), max > 0 ? max : 0));
+      $('posLabel').textContent = fmtTime(p.positionMs);
+    }
+    $('durLabel').textContent = fmtTime(p.durationMs);
+    seek.disabled = !(p.status === 'playing' || p.status === 'paused');
+    var toggle = $('toggleBtn');
+    var playing = p.status === 'playing';
+    $('toggleLabel').textContent = playing ? '暂停' : (p.status === 'idle' && p.queueLen > 0 ? '开始播放' : '播放');
+    $('iconPlay').classList.toggle('hidden', playing);
+    $('iconPause').classList.toggle('hidden', !playing);
+    toggle.disabled = p.status === 'preparing' || (p.status === 'idle' && p.queueLen === 0);
+    $('prevBtn').disabled = p.queueLen === 0;
+    $('nextBtn').disabled = p.queueLen === 0;
+  }
+
+  // ---- events ----
+  var tabBtns = document.querySelectorAll('.tab-btn');
+  for (var ti = 0; ti < tabBtns.length; ti++) {
+    (function (btn) {
+      btn.addEventListener('click', function () { send({ type: 'set_tab', tab: btn.getAttribute('data-tab') }); });
+    })(tabBtns[ti]);
+  }
+
+  var searchInput = $('searchInput');
+  searchInput.addEventListener('input', function () {
+    clearTimeout(searchTimer);
+    var val = searchInput.value;
+    searchTimer = setTimeout(function () { send({ type: 'search', query: val }); }, 120);
+  });
+  $('searchForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    clearTimeout(searchTimer);
+    send({ type: 'search', query: searchInput.value });
+  });
+
+  $('results').addEventListener('click', function (e) {
+    var detailBtn = e.target.closest('[data-open-song]');
+    if (detailBtn) {
+      e.stopPropagation();
+      var sid = detailBtn.getAttribute('data-open-song');
+      if (sid) send({ type: 'open_song', songId: sid });
+      return;
+    }
+    var addCard = e.target.closest('[data-add-song]');
+    if (addCard) {
+      var aid = addCard.getAttribute('data-add-song');
+      if (aid) send({ type: 'add_playlist', songId: aid });
+    }
+  });
+  $('results').addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' || !e.target || !e.target.getAttribute) return;
+    if (e.target.hasAttribute('data-open-song') || e.target.hasAttribute('data-add-song')) {
+      e.preventDefault();
+      e.target.click();
+    }
+  });
+
+  $('backBtn').addEventListener('click', function () { send({ type: 'close_song' }); });
+  $('autoBtn').addEventListener('click', function () {
+    if (!detailSongId) return;
+    send({ type: 'select_lyric', songId: detailSongId, sourceId: '' });
+  });
+  $('addPlaylistBtn').addEventListener('click', function () {
+    if (!detailSongId) return;
+    send({ type: 'add_playlist', songId: detailSongId });
+  });
+  $('lyricOptions').addEventListener('click', function (e) {
+    if (!detailSongId) return;
+    var pv = e.target.closest('[data-preview]');
+    if (pv) {
+      send({ type: 'preview_lyric', songId: detailSongId, sourceId: pv.getAttribute('data-preview') });
+      return;
+    }
+    var sel = e.target.closest('[data-select]');
+    if (sel) {
+      send({ type: 'select_lyric', songId: detailSongId, sourceId: sel.getAttribute('data-select') });
+    }
+  });
+
+  $('clearPlaylistBtn').addEventListener('click', function () {
+    if (confirm('确定清空播放列表吗？')) send({ type: 'clear_playlist' });
+  });
+  $('playlistBox').addEventListener('click', function (e) {
+    var play = e.target.closest('[data-play-index]');
+    if (play) {
+      send({ type: 'play_index', index: Number(play.getAttribute('data-play-index')) });
+      return;
+    }
+    var rm = e.target.closest('[data-remove-index]');
+    if (rm) {
+      send({ type: 'remove_playlist', index: Number(rm.getAttribute('data-remove-index')) });
+    }
+  });
+
+  $('prevBtn').addEventListener('click', function () { send({ type: 'player', action: 'prev' }); });
+  $('toggleBtn').addEventListener('click', function () { send({ type: 'player', action: 'toggle' }); });
+  $('nextBtn').addEventListener('click', function () { send({ type: 'player', action: 'next' }); });
+
+  var seek = $('seek');
+  seek.addEventListener('input', function () {
+    draggingSeek = true;
+    $('posLabel').textContent = fmtTime(Number(seek.value));
+  });
+  seek.addEventListener('change', function () {
+    var pos = Number(seek.value);
+    send({ type: 'player', action: 'seek', positionMs: pos });
+    clearTimeout(dragTimer);
+    dragTimer = setTimeout(function () { draggingSeek = false; }, 350);
+  });
+
+  requestAnimationFrame(tickLyrics);
+  connect();
+})();
+</script>
+</body>
+</html>

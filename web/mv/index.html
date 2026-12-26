@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>OwK · MV</title>
+<link rel="stylesheet" href="/static/noll-ui.min.css">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+  body.mv { position: relative; color: var(--mdst-color-fg); font-family: var(--mdst-font-sans); }
+  #video { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; background: #000; outline: none; }
+  #idle { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.6rem; color: var(--mdst-color-muted); background: var(--mdst-color-bg); text-align: center; padding: 2rem; }
+  #idle.hidden { display: none !important; }
+  #idle .brand { color: var(--mdst-color-fg); font-size: clamp(2rem, 6vw, 4rem); font-weight: 700; letter-spacing: -0.03em; }
+  #idle .sub { font-size: clamp(0.85rem, 1.4vw, 1.1rem); }
+  #prompt { position: fixed; left: 50%; bottom: 9vh; transform: translateX(-50%); z-index: 20; margin: 0; padding: 1rem 1.6rem; background: rgba(14, 14, 14, 0.92); color: var(--mdst-color-fg); border: 1px solid var(--mdst-color-border); box-shadow: var(--mdst-shadow); font-size: clamp(1rem, 2.2vw, 1.55rem); text-align: center; width: max-content; max-width: 90vw; cursor: pointer; user-select: none; }
+  #prompt[hidden] { display: none !important; }
+  #prompt .k { display: inline-block; padding: 0 0.4em; background: var(--mdst-color-subtle); color: var(--mdst-color-fg); border: 1px solid var(--mdst-color-border); font-family: var(--mdst-font-mono); font-size: 0.9em; margin: 0 0.1em; }
+  #prompt .pulse { display: block; margin-top: 0.5rem; color: var(--mdst-color-muted); font-size: 0.75em; }
+</style>
+</head>
+<body class="mdst-ui mv">
+<video id="video" playsinline preload="auto" tabindex="-1"></video>
+<div id="idle">
+  <div class="brand">OPENwebKTV</div>
+  <div class="sub">等待播放 · 请在手机控制端点歌</div>
+</div>
+<div id="prompt" hidden role="button" tabindex="0">
+  <div>按 <span class="k">回车</span> / <span class="k">OK</span> / 任意方向键 / 点击屏幕 开始播放</div>
+  <span class="pulse">浏览器阻止了自动播放</span>
+</div>
+<script>
+(function () {
+  var video = document.getElementById('video');
+  var idle = document.getElementById('idle');
+  var promptEl = document.getElementById('prompt');
+  var ws = null;
+  var wantPlaying = false;
+  var blocked = false;
+  var pendingPosMs = 0;
+  var currentSong = '';
+  var currentUrl = '';
+  var lastReport = 0;
+
+  function wsSend(obj) {
+    if (ws && ws.readyState === 1) {
+      try { ws.send(JSON.stringify(obj)); } catch (e) {}
+    }
+  }
+
+  function sendTime(force) {
+    if (!video.currentSrc || video.readyState < 1) return;
+    var now = performance.now();
+    if (!force && now - lastReport < 200) return;
+    lastReport = now;
+    wsSend({
+      type: 'time',
+      positionMs: Math.round((video.currentTime || 0) * 1000),
+      durationMs: Math.round((video.duration || 0) * 1000),
+      playing: !video.paused && !video.ended,
+      blocked: blocked
+    });
+  }
+
+  function showPrompt() {
+    if (blocked) return;
+    blocked = true;
+    promptEl.hidden = false;
+    sendTime(true);
+  }
+
+  function hidePrompt() {
+    if (!blocked) return;
+    blocked = false;
+    promptEl.hidden = true;
+  }
+
+  function tryPlay() {
+    if (!video.currentSrc) return;
+    try {
+      var p = video.play();
+      if (p && p.then) {
+        p.then(function () {
+          setTimeout(function () {
+            if (wantPlaying && video.paused && !video.ended) showPrompt();
+            else hidePrompt();
+          }, 300);
+        }).catch(function () {
+          showPrompt();
+        });
+      } else {
+        setTimeout(function () {
+          if (wantPlaying && video.paused && !video.ended) showPrompt();
+          else hidePrompt();
+        }, 300);
+      }
+    } catch (e) {
+      showPrompt();
+    }
+  }
+
+  function stopVideo() {
+    wantPlaying = false;
+    currentSong = '';
+    currentUrl = '';
+    try { video.pause(); } catch (e) {}
+    video.removeAttribute('src');
+    video.load();
+    idle.classList.remove('hidden');
+    hidePrompt();
+  }
+
+  function seekTo(ms) {
+    if (video.readyState >= 1) {
+      try { video.currentTime = Math.max(0, ms / 1000); } catch (e) {}
+    } else {
+      pendingPosMs = ms;
+    }
+  }
+
+  function handleLoad(msg) {
+    wantPlaying = !!msg.playing;
+    var songId = msg.songId || '';
+    var url = msg.url || '';
+    pendingPosMs = Number(msg.positionMs) || 0;
+    if (currentSong === songId && currentUrl === url && video.readyState >= 1) {
+      seekTo(pendingPosMs);
+      if (wantPlaying) tryPlay();
+      else { video.pause(); hidePrompt(); }
+      return;
+    }
+    currentSong = songId;
+    currentUrl = url;
+    video.pause();
+    idle.classList.add('hidden');
+    hidePrompt();
+    video.src = url;
+    video.load();
+  }
+
+  video.addEventListener('loadedmetadata', function () {
+    if (pendingPosMs > 0) seekTo(pendingPosMs);
+    if (wantPlaying) tryPlay();
+    else video.pause();
+    sendTime(true);
+  });
+  video.addEventListener('play', function () { hidePrompt(); sendTime(true); });
+  video.addEventListener('pause', function () { sendTime(true); });
+  video.addEventListener('seeked', function () { sendTime(true); });
+  video.addEventListener('ended', function () { wsSend({ type: 'ended' }); sendTime(true); });
+  video.addEventListener('error', function () {
+    if (!currentUrl) return;
+    wsSend({ type: 'error', message: 'video error code ' + (video.error ? video.error.code : '?') });
+  });
+
+  function onGesture() {
+    if (!blocked) return;
+    hidePrompt();
+    tryPlay();
+  }
+
+  window.addEventListener('keydown', function (e) {
+    var keys = ['Enter', 'OK', 'Select', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+    if (keys.indexOf(e.key) === -1) return;
+    e.preventDefault();
+    if (blocked) onGesture();
+  }, true);
+
+  window.addEventListener('pointerdown', function (e) {
+    if (!blocked) return;
+    e.preventDefault();
+    onGesture();
+  }, true);
+
+  window.addEventListener('click', function () {
+    if (blocked) onGesture();
+  }, true);
+
+  function handleMessage(msg) {
+    switch (msg.type) {
+      case 'load':
+        handleLoad(msg);
+        break;
+      case 'play':
+        wantPlaying = true;
+        tryPlay();
+        break;
+      case 'pause':
+        wantPlaying = false;
+        try { video.pause(); } catch (e) {}
+        hidePrompt();
+        break;
+      case 'seek':
+        pendingPosMs = Number(msg.positionMs) || 0;
+        seekTo(pendingPosMs);
+        break;
+      case 'unload':
+        stopVideo();
+        break;
+    }
+  }
+
+  function connect() {
+    var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(proto + '//' + location.host + '/ws/mv');
+    ws.onopen = function () { sendTime(true); };
+    ws.onmessage = function (ev) {
+      try { handleMessage(JSON.parse(ev.data)); } catch (e) { console.warn('owk mv bad message', e); }
+    };
+    ws.onclose = function () { setTimeout(connect, 1200); };
+    ws.onerror = function () { try { ws.close(); } catch (e) {} };
+  }
+
+  setInterval(function () { sendTime(false); }, 250);
+  connect();
+})();
+</script>
+</body>
+</html>

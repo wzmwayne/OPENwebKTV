@@ -1,0 +1,1071 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"log"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+type CtlState struct {
+	Tab          string
+	Query        string
+	Results      []SearchResult
+	DetailSong   string
+	PreviewLyric string
+}
+
+type Ctl struct {
+	ID    int
+	Token string
+	State CtlState
+	conns map[*wsClient]struct{}
+}
+
+type LyricOption struct {
+	ID       string      `json:"id"`
+	Source   string      `json:"source"`
+	Kind     string      `json:"kind"`
+	HasWord  bool        `json:"hasWord"`
+	OffsetMs int64       `json:"offsetMs"`
+	DiffMs   int64       `json:"diffMs"`
+	EndMs    int64       `json:"endMs"`
+	Rank     int         `json:"rank"`
+	Lines    []LyricLine `json:"lines"`
+	Auto     bool        `json:"auto"`
+	Selected bool        `json:"selected"`
+}
+
+type DetailView struct {
+	SongID           string        `json:"songId"`
+	Title            string        `json:"title"`
+	Artist           string        `json:"artist"`
+	DurationMs       int64         `json:"durationMs"`
+	Options          []LyricOption `json:"options"`
+	AutoID           string        `json:"autoId"`
+	SelectedTrackID  string        `json:"selectedTrackId"`
+	SelectionSetting string        `json:"selectionSetting"`
+	PreviewTrackID   string        `json:"previewTrackId"`
+	MVStatus         string        `json:"mvStatus"`
+	MVURL            string        `json:"mvUrl,omitempty"`
+	MVError          string        `json:"mvError,omitempty"`
+	InPlaylist       bool          `json:"inPlaylist"`
+}
+
+type PlaylistView struct {
+	Index       int    `json:"index"`
+	SongID      string `json:"songId"`
+	Title       string `json:"title"`
+	Artist      string `json:"artist"`
+	DurationMs  int64  `json:"durationMs"`
+	MediaStatus string `json:"mediaStatus"`
+	MediaStage  string `json:"mediaStage,omitempty"`
+	MediaError  string `json:"mediaError,omitempty"`
+	FinalDurMs  int64  `json:"finalDurMs,omitempty"`
+}
+
+type CurrentView struct {
+	SongID   string `json:"songId"`
+	Title    string `json:"title"`
+	Artist   string `json:"artist"`
+	TrackID  string `json:"trackId"`
+	Index    int    `json:"index"`
+	FinalURL string `json:"finalUrl,omitempty"`
+}
+
+type PlayerView struct {
+	Status      string       `json:"status"`
+	PositionMs  int64        `json:"positionMs"`
+	DurationMs  int64        `json:"durationMs"`
+	MVMs        int64        `json:"mvMs"`
+	IntroMs     int64        `json:"introMs"`
+	OutroMs     int64        `json:"outroMs"`
+	QueueLen    int          `json:"queueLen"`
+	Index       int          `json:"index"`
+	Current     *CurrentView `json:"current"`
+	MVConnected bool         `json:"mvConnected"`
+	MVBlocked   bool         `json:"mvBlocked"`
+	Error       string       `json:"error,omitempty"`
+}
+
+type CtlSnapshot struct {
+	Type     string         `json:"type"`
+	CtlID    int            `json:"ctlId"`
+	Tab      string         `json:"tab"`
+	Query    string         `json:"query"`
+	Results  []SearchResult `json:"results"`
+	Detail   *DetailView    `json:"detail"`
+	Player   PlayerView     `json:"player"`
+	Playlist []PlaylistView `json:"playlist"`
+}
+
+type playerMsg struct {
+	Type   string     `json:"type"`
+	Player PlayerView `json:"player"`
+}
+
+type noticeMsg struct {
+	Type  string `json:"type"`
+	Text  string `json:"text"`
+	Level string `json:"level"`
+}
+
+type mvLoadMsg struct {
+	Type       string `json:"type"`
+	SongID     string `json:"songId"`
+	URL        string `json:"url"`
+	PositionMs int64  `json:"positionMs"`
+	Playing    bool   `json:"playing"`
+}
+
+type ctlMsg struct {
+	Type       string `json:"type"`
+	Tab        string `json:"tab"`
+	Query      string `json:"query"`
+	SongID     string `json:"songId"`
+	SourceID   string `json:"sourceId"`
+	Index      *int   `json:"index"`
+	Action     string `json:"action"`
+	PositionMs int64  `json:"positionMs"`
+}
+
+type persistState struct {
+	NextCtlID   int               `json:"nextCtlId"`
+	Controllers map[string]int    `json:"controllers"`
+	Playlist    []string          `json:"playlist"`
+	LyricSel    map[string]string `json:"lyricSel"`
+	History     []string          `json:"history,omitempty"`
+}
+
+type Core struct {
+	mu    sync.Mutex
+	cfg   Config
+	cat   *Catalog
+	media *Media
+
+	nextCtlID int
+	tokens    map[string]int
+	playlist  []string
+	lyricSel  map[string]string
+	history   []string
+
+	ctls    map[int]*Ctl
+	mvConns map[*wsClient]struct{}
+
+	curIdx      int
+	status      string
+	position    int64
+	dur         int64
+	mvBlocked   bool
+	mvConnected bool
+	loadedURL   string
+	loadedRev   string
+	loadedSong  string
+	loadErr     string
+}
+
+func NewCore(cfg Config) (*Core, error) {
+	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+		return nil, err
+	}
+	cat := NewCatalog()
+	c := &Core{
+		cfg:       cfg,
+		cat:       cat,
+		tokens:    map[string]int{},
+		lyricSel:  map[string]string{},
+		ctls:      map[int]*Ctl{},
+		mvConns:   map[*wsClient]struct{}{},
+		curIdx:    -1,
+		status:    "idle",
+		nextCtlID: 1,
+	}
+	c.loadState()
+	media, err := NewMedia(cfg, cat, c.notifyMedia)
+	if err != nil {
+		return nil, err
+	}
+	c.media = media
+	c.mu.Lock()
+	c.ensureTopLocked()
+	c.mu.Unlock()
+	return c, nil
+}
+
+func (c *Core) Close() {}
+
+func (c *Core) loadState() {
+	path := filepath.Join(c.cfg.DataDir, "state.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var st persistState
+	if err := json.Unmarshal(b, &st); err != nil {
+		log.Printf("[owk] 读取 state.json 失败，将使用空状态: %v", err)
+		return
+	}
+	if st.NextCtlID > 1 {
+		c.nextCtlID = st.NextCtlID
+	}
+	if st.Controllers != nil {
+		c.tokens = st.Controllers
+	}
+	if st.LyricSel != nil {
+		c.lyricSel = st.LyricSel
+	}
+	for _, id := range st.Playlist {
+		if c.cat.Get(id) != nil {
+			c.playlist = append(c.playlist, id)
+		}
+	}
+	for _, id := range st.History {
+		if c.cat.Get(id) != nil {
+			found := false
+			for _, h := range c.history {
+				if h == id {
+					found = true
+					break
+				}
+			}
+			if !found {
+				c.history = append(c.history, id)
+			}
+		}
+	}
+	for _, id := range c.tokens {
+		if id >= c.nextCtlID {
+			c.nextCtlID = id + 1
+		}
+	}
+}
+
+func (c *Core) saveLocked() {
+	st := persistState{
+		NextCtlID:   c.nextCtlID,
+		Controllers: c.tokens,
+		Playlist:    c.playlist,
+		LyricSel:    c.lyricSel,
+		History:     c.history,
+	}
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		log.Printf("[owk] 序列化 state 失败: %v", err)
+		return
+	}
+	if err := writeFileAtomic(filepath.Join(c.cfg.DataDir, "state.json"), b); err != nil {
+		log.Printf("[owk] 保存 state.json 失败: %v", err)
+	}
+}
+
+func randomToken() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func (c *Core) AssignController(cookieVal string) (token string, id int, isNew bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cookieVal != "" {
+		if cid, ok := c.tokens[cookieVal]; ok {
+			c.ensureCtlLocked(cid, cookieVal)
+			return cookieVal, cid, false
+		}
+	}
+	tok := randomToken()
+	id = c.nextCtlID
+	if id < 1 {
+		id = 1
+	}
+	c.nextCtlID = id + 1
+	c.tokens[tok] = id
+	c.ensureCtlLocked(id, tok)
+	c.saveLocked()
+	return tok, id, true
+}
+
+func (c *Core) ensureCtlLocked(id int, token string) *Ctl {
+	ctl := c.ctls[id]
+	if ctl == nil {
+		ctl = &Ctl{
+			ID:    id,
+			Token: token,
+			State: CtlState{Tab: "search", Results: c.searchLocked("")},
+			conns: map[*wsClient]struct{}{},
+		}
+		c.ctls[id] = ctl
+	}
+	return ctl
+}
+
+func (c *Core) ControllerByToken(token string) (*Ctl, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id, ok := c.tokens[token]
+	if !ok {
+		return nil, false
+	}
+	return c.ensureCtlLocked(id, token), true
+}
+
+func (c *Core) markHistoryLocked(songID string) {
+	next := make([]string, 0, len(c.history)+1)
+	next = append(next, songID)
+	for _, id := range c.history {
+		if id != songID {
+			next = append(next, id)
+		}
+	}
+	if len(next) > 100 {
+		next = next[:100]
+	}
+	c.history = next
+}
+
+// searchLocked 返回搜索结果：命中查询的“点过”歌曲置顶（最近点过的在前）。
+func (c *Core) searchLocked(query string) []SearchResult {
+	all := c.cat.Search(query)
+	if len(all) == 0 {
+		return []SearchResult{}
+	}
+	pinned := make(map[string]bool, len(c.history))
+	for _, id := range c.history {
+		pinned[id] = true
+	}
+	out := make([]SearchResult, 0, len(all))
+	for _, hid := range c.history {
+		for _, r := range all {
+			if r.ID == hid {
+				r.Pinned = true
+				out = append(out, r)
+				break
+			}
+		}
+	}
+	for _, r := range all {
+		if !pinned[r.ID] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (c *Core) detailSongLocked(ctl *Ctl) *Song {
+	if ctl == nil || ctl.State.DetailSong == "" {
+		return nil
+	}
+	return c.cat.Get(ctl.State.DetailSong)
+}
+
+func (c *Core) inPlaylistLocked(songID string) bool {
+	for _, id := range c.playlist {
+		if id == songID {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Core) desiredTrackIDLocked(song *Song) string {
+	if song == nil {
+		return ""
+	}
+	tr, _, _ := resolveTrack(song, c.lyricSel[song.ID])
+	if tr == nil {
+		return ""
+	}
+	return tr.ID
+}
+
+func (c *Core) ensureFinalForSongLocked(song *Song) {
+	if song == nil {
+		return
+	}
+	tid := c.desiredTrackIDLocked(song)
+	if tid == "" {
+		return
+	}
+	c.media.EnsureFinal(song, tid)
+}
+
+func (c *Core) ensureTopLocked() {
+	n := len(c.playlist)
+	if n > 3 {
+		n = 3
+	}
+	for i := 0; i < n; i++ {
+		c.ensureFinalForSongLocked(c.cat.Get(c.playlist[i]))
+	}
+}
+
+func (c *Core) playerViewLocked() PlayerView {
+	pv := PlayerView{
+		Status:      c.status,
+		PositionMs:  c.position,
+		DurationMs:  c.dur,
+		IntroMs:     c.cfg.IntroMs,
+		OutroMs:     c.cfg.OutroMs,
+		QueueLen:    len(c.playlist),
+		Index:       c.curIdx,
+		MVConnected: c.mvConnected,
+		MVBlocked:   c.mvBlocked,
+		Error:       c.loadErr,
+	}
+	if c.curIdx >= 0 && c.curIdx < len(c.playlist) {
+		song := c.cat.Get(c.playlist[c.curIdx])
+		if song != nil {
+			trackID := c.desiredTrackIDLocked(song)
+			pv.MVMs = song.DurationMs
+			pv.Current = &CurrentView{
+				SongID:   song.ID,
+				Title:    song.Title,
+				Artist:   song.Artist,
+				TrackID:  trackID,
+				Index:    c.curIdx,
+				FinalURL: c.loadedURL,
+			}
+		}
+	}
+	return pv
+}
+
+func (c *Core) playlistViewLocked() []PlaylistView {
+	out := make([]PlaylistView, 0, len(c.playlist))
+	for i, id := range c.playlist {
+		song := c.cat.Get(id)
+		if song == nil {
+			continue
+		}
+		desired := c.desiredTrackIDLocked(song)
+		fs := c.media.FinalState(id)
+		status, stage, errStr, finalDur := "pending", "排队中", "", int64(0)
+		if fs.TrackID == desired && desired != "" {
+			switch fs.Status {
+			case "ready":
+				status, stage, finalDur = "ready", "完成", fs.DurMs
+			case "processing", "pending":
+				status, stage = fs.Status, fs.Stage
+			case "failed":
+				status, stage, errStr = "failed", "失败", fs.Error
+			}
+		}
+		out = append(out, PlaylistView{
+			Index:       i,
+			SongID:      id,
+			Title:       song.Title,
+			Artist:      song.Artist,
+			DurationMs:  song.DurationMs,
+			MediaStatus: status,
+			MediaStage:  stage,
+			MediaError:  errStr,
+			FinalDurMs:  finalDur,
+		})
+	}
+	return out
+}
+
+func (c *Core) detailViewLocked(ctl *Ctl) *DetailView {
+	song := c.detailSongLocked(ctl)
+	if song == nil {
+		return nil
+	}
+	ranked := rankLyrics(song)
+	tr, _, _ := resolveTrack(song, c.lyricSel[song.ID])
+	selectedID := ""
+	if tr != nil {
+		selectedID = tr.ID
+	}
+	previewID := selectedID
+	if ctl.State.PreviewLyric != "" && song.Track(ctl.State.PreviewLyric) != nil {
+		previewID = ctl.State.PreviewLyric
+	}
+	options := make([]LyricOption, 0, len(ranked))
+	for _, r := range ranked {
+		options = append(options, LyricOption{
+			ID:       r.Track.ID,
+			Source:   r.Track.Source,
+			Kind:     r.Track.Kind,
+			HasWord:  r.HasWord,
+			OffsetMs: r.Track.OffsetMs,
+			DiffMs:   r.DiffMs,
+			EndMs:    r.EndMs,
+			Rank:     r.Rank,
+			Lines:    r.Track.AlignedLines(),
+			Auto:     r.Rank == 1,
+			Selected: r.Track.ID == selectedID,
+		})
+	}
+	raw := c.media.RawState(song.ID)
+	mvStatus := raw.Status
+	if mvStatus == "" {
+		mvStatus = "none"
+	}
+	dv := &DetailView{
+		SongID:           song.ID,
+		Title:            song.Title,
+		Artist:           song.Artist,
+		DurationMs:       song.DurationMs,
+		Options:          options,
+		SelectedTrackID:  selectedID,
+		SelectionSetting: c.lyricSel[song.ID],
+		PreviewTrackID:   previewID,
+		MVStatus:         mvStatus,
+		MVURL:            raw.URL,
+		MVError:          raw.Error,
+		InPlaylist:       c.inPlaylistLocked(song.ID),
+	}
+	if len(ranked) > 0 {
+		dv.AutoID = ranked[0].Track.ID
+	}
+	return dv
+}
+
+func (c *Core) snapshotLocked(ctl *Ctl, pv PlayerView, pl []PlaylistView) CtlSnapshot {
+	results := ctl.State.Results
+	if results == nil {
+		results = []SearchResult{}
+	}
+	tab := ctl.State.Tab
+	if tab == "" {
+		tab = "search"
+	}
+	return CtlSnapshot{
+		Type:     "state",
+		CtlID:    ctl.ID,
+		Tab:      tab,
+		Query:    ctl.State.Query,
+		Results:  results,
+		Detail:   c.detailViewLocked(ctl),
+		Player:   pv,
+		Playlist: pl,
+	}
+}
+
+func (c *Core) sendBytesToCtlLocked(ctl *Ctl, b []byte) {
+	if ctl == nil {
+		return
+	}
+	for cl := range ctl.conns {
+		if !cl.enqueue(b) {
+			cl.close()
+		}
+	}
+}
+
+func (c *Core) pushCtlLocked(ctl *Ctl) {
+	pv := c.playerViewLocked()
+	pl := c.playlistViewLocked()
+	b := mustJSON(c.snapshotLocked(ctl, pv, pl))
+	c.sendBytesToCtlLocked(ctl, b)
+}
+
+func (c *Core) sendSnapshotToClientLocked(ctl *Ctl, cl *wsClient) {
+	pv := c.playerViewLocked()
+	pl := c.playlistViewLocked()
+	cl.enqueue(mustJSON(c.snapshotLocked(ctl, pv, pl)))
+}
+
+func (c *Core) broadcastAllLocked() {
+	pv := c.playerViewLocked()
+	pl := c.playlistViewLocked()
+	for _, ctl := range c.ctls {
+		b := mustJSON(c.snapshotLocked(ctl, pv, pl))
+		c.sendBytesToCtlLocked(ctl, b)
+	}
+}
+
+func (c *Core) broadcastPlayerLocked() {
+	b := mustJSON(playerMsg{Type: "player", Player: c.playerViewLocked()})
+	for _, ctl := range c.ctls {
+		c.sendBytesToCtlLocked(ctl, b)
+	}
+}
+
+func (c *Core) sendNoticeLocked(ctl *Ctl, text, level string) {
+	if level == "" {
+		level = "info"
+	}
+	c.sendBytesToCtlLocked(ctl, mustJSON(noticeMsg{Type: "notice", Text: text, Level: level}))
+}
+
+func (c *Core) broadcastNoticeLocked(text, level string) {
+	b := mustJSON(noticeMsg{Type: "notice", Text: text, Level: level})
+	for _, ctl := range c.ctls {
+		c.sendBytesToCtlLocked(ctl, b)
+	}
+}
+
+func (c *Core) enqueueToMVLocked(msg any) {
+	if len(c.mvConns) == 0 {
+		return
+	}
+	b := mustJSON(msg)
+	for cl := range c.mvConns {
+		if !cl.enqueue(b) {
+			cl.close()
+		}
+	}
+}
+
+func (c *Core) sendLoadToClientLocked(cl *wsClient, pos int64, playing bool) {
+	if c.curIdx < 0 || c.loadedURL == "" {
+		return
+	}
+	cl.enqueue(mustJSON(mvLoadMsg{Type: "load", SongID: c.loadedSong, URL: c.loadedURL, PositionMs: pos, Playing: playing}))
+}
+
+func (c *Core) sendLoadLocked(pos int64, playing bool) {
+	if c.curIdx < 0 || c.loadedURL == "" {
+		return
+	}
+	c.enqueueToMVLocked(mvLoadMsg{Type: "load", SongID: c.loadedSong, URL: c.loadedURL, PositionMs: pos, Playing: playing})
+}
+
+func (c *Core) activateReadyLocked(song *Song, fs FinalState, pos int64, playing bool) {
+	c.loadedSong = song.ID
+	c.loadedURL = "/media/final/" + song.ID + ".mp4?v=" + fs.Rev
+	c.loadedRev = fs.Rev
+	c.dur = fs.DurMs
+	if fs.DurMs > 0 {
+		pos = clampInt64(pos, 0, fs.DurMs)
+	} else if pos < 0 {
+		pos = 0
+	}
+	c.position = pos
+	if playing {
+		c.status = "playing"
+	} else {
+		c.status = "paused"
+	}
+	c.mvBlocked = false
+	c.loadErr = ""
+	c.sendLoadLocked(pos, playing)
+	c.broadcastPlayerLocked()
+}
+
+func (c *Core) selectIndexLocked(idx int) {
+	if idx < 0 || idx >= len(c.playlist) {
+		return
+	}
+	song := c.cat.Get(c.playlist[idx])
+	if song == nil {
+		return
+	}
+	c.curIdx = idx
+	c.position = 0
+	c.mvBlocked = false
+	c.loadErr = ""
+	c.status = "preparing"
+	c.dur = 0
+	c.loadedURL = ""
+	c.loadedRev = ""
+	c.loadedSong = ""
+	c.ensureFinalForSongLocked(song)
+	desired := c.desiredTrackIDLocked(song)
+	fs := c.media.FinalState(song.ID)
+	if fs.TrackID == desired && fs.Status == "ready" && fs.Rev != "" {
+		c.activateReadyLocked(song, fs, 0, true)
+		return
+	}
+	if fs.TrackID == desired && fs.Status == "failed" {
+		c.status = "error"
+		c.loadErr = fs.Error
+	}
+	c.enqueueToMVLocked(map[string]any{"type": "unload"})
+	c.broadcastPlayerLocked()
+}
+
+func (c *Core) stopLocked() {
+	c.curIdx = -1
+	c.status = "idle"
+	c.position = 0
+	c.dur = 0
+	c.mvBlocked = false
+	c.loadErr = ""
+	c.loadedURL = ""
+	c.loadedRev = ""
+	c.loadedSong = ""
+	c.enqueueToMVLocked(map[string]any{"type": "unload"})
+	c.broadcastPlayerLocked()
+}
+
+func (c *Core) pauseLocked() {
+	if c.status != "playing" {
+		return
+	}
+	c.status = "paused"
+	c.mvBlocked = false
+	c.enqueueToMVLocked(map[string]any{"type": "pause"})
+	c.broadcastPlayerLocked()
+}
+
+func (c *Core) resumeLocked() {
+	if c.status != "paused" {
+		return
+	}
+	c.status = "playing"
+	c.enqueueToMVLocked(map[string]any{"type": "play"})
+	c.broadcastPlayerLocked()
+}
+
+func (c *Core) nextLocked() {
+	if len(c.playlist) == 0 {
+		return
+	}
+	if c.curIdx < 0 {
+		c.selectIndexLocked(0)
+		return
+	}
+	if c.curIdx+1 < len(c.playlist) {
+		c.selectIndexLocked(c.curIdx + 1)
+		return
+	}
+	c.stopLocked()
+}
+
+func (c *Core) prevLocked() {
+	if len(c.playlist) == 0 {
+		return
+	}
+	if c.curIdx > 0 {
+		c.selectIndexLocked(c.curIdx - 1)
+		return
+	}
+	c.selectIndexLocked(0)
+}
+
+func (c *Core) notifyMedia(songID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.curIdx >= 0 && c.curIdx < len(c.playlist) && c.playlist[c.curIdx] == songID {
+		song := c.cat.Get(songID)
+		if song != nil {
+			desired := c.desiredTrackIDLocked(song)
+			fs := c.media.FinalState(songID)
+			if fs.TrackID == desired {
+				switch fs.Status {
+				case "ready":
+					if c.status == "preparing" {
+						c.activateReadyLocked(song, fs, 0, true)
+					} else if (c.status == "playing" || c.status == "paused") && (c.loadedRev != fs.Rev || c.loadedSong != songID) {
+						pos := c.position
+						if fs.DurMs > 0 && pos > fs.DurMs {
+							pos = fs.DurMs
+						}
+						playing := c.status == "playing"
+						c.activateReadyLocked(song, fs, pos, playing)
+					}
+				case "failed":
+					if c.status == "preparing" {
+						c.status = "error"
+						c.loadErr = fs.Error
+						c.dur = 0
+						c.enqueueToMVLocked(map[string]any{"type": "unload"})
+						c.broadcastPlayerLocked()
+					}
+				}
+			}
+		}
+	}
+	c.broadcastAllLocked()
+}
+
+func (c *Core) AttachCtl(ctl *Ctl, client *wsClient) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ctl.conns[client] = struct{}{}
+	c.sendSnapshotToClientLocked(ctl, client)
+}
+
+func (c *Core) DetachCtl(ctl *Ctl, client *wsClient) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(ctl.conns, client)
+}
+
+func (c *Core) AttachMV(client *wsClient) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.mvConns[client] = struct{}{}
+	c.mvConnected = true
+	if c.curIdx >= 0 && (c.status == "playing" || c.status == "paused") && c.loadedURL != "" {
+		c.sendLoadToClientLocked(client, c.position, c.status == "playing")
+	} else {
+		client.enqueue(mustJSON(map[string]any{"type": "unload"}))
+	}
+	c.broadcastPlayerLocked()
+}
+
+func (c *Core) DetachMV(client *wsClient) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.mvConns, client)
+	c.mvConnected = len(c.mvConns) > 0
+	if !c.mvConnected {
+		c.mvBlocked = false
+	}
+	c.broadcastPlayerLocked()
+}
+
+func (c *Core) HandleMVTime(posMs, durMs int64, playing, blocked bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.curIdx < 0 || (c.status != "playing" && c.status != "paused") {
+		return
+	}
+	if posMs < 0 {
+		posMs = 0
+	}
+	if c.dur > 0 && posMs > c.dur {
+		posMs = c.dur
+	}
+	if posMs == c.position && blocked == c.mvBlocked {
+		return
+	}
+	c.position = posMs
+	c.mvBlocked = blocked
+	c.broadcastPlayerLocked()
+}
+
+func (c *Core) HandleMVEnded() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.curIdx < 0 {
+		return
+	}
+	if c.curIdx+1 < len(c.playlist) {
+		c.selectIndexLocked(c.curIdx + 1)
+		return
+	}
+	c.stopLocked()
+}
+
+func (c *Core) HandleMVError(msg string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.loadErr = msg
+	log.Printf("[owk] MV 错误: %s", msg)
+	c.broadcastNoticeLocked("MV 播放出错："+msg, "error")
+	c.broadcastPlayerLocked()
+}
+
+func (c *Core) HandleCtlMsg(ctl *Ctl, m ctlMsg) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch m.Type {
+	case "set_tab":
+		if m.Tab == "search" || m.Tab == "playlist" || m.Tab == "control" {
+			ctl.State.Tab = m.Tab
+		}
+		c.pushCtlLocked(ctl)
+	case "search":
+		ctl.State.Query = m.Query
+		ctl.State.Results = c.searchLocked(m.Query)
+		c.pushCtlLocked(ctl)
+	case "open_song":
+		song := c.cat.Get(m.SongID)
+		if song == nil {
+			c.sendNoticeLocked(ctl, "歌曲不存在", "error")
+			return
+		}
+		ctl.State.DetailSong = song.ID
+		ctl.State.PreviewLyric = ""
+		c.markHistoryLocked(song.ID)
+		c.saveLocked()
+		c.media.EnsureRaw(song)
+		c.broadcastAllLocked()
+	case "close_song":
+		ctl.State.DetailSong = ""
+		ctl.State.PreviewLyric = ""
+		c.pushCtlLocked(ctl)
+	case "preview_lyric":
+		song := c.detailSongLocked(ctl)
+		if song == nil {
+			return
+		}
+		if m.SourceID != "" && song.Track(m.SourceID) == nil {
+			c.sendNoticeLocked(ctl, "歌词来源不存在", "error")
+			return
+		}
+		ctl.State.PreviewLyric = m.SourceID
+		c.pushCtlLocked(ctl)
+	case "select_lyric":
+		c.handleSelectLyricLocked(ctl, m.SongID, m.SourceID)
+	case "add_playlist":
+		c.handleAddPlaylistLocked(ctl, m.SongID)
+	case "remove_playlist":
+		if m.Index == nil {
+			c.sendNoticeLocked(ctl, "缺少 index", "error")
+			return
+		}
+		c.handleRemovePlaylistLocked(ctl, *m.Index)
+	case "clear_playlist":
+		c.handleClearPlaylistLocked(ctl)
+	case "play_index":
+		if m.Index == nil {
+			c.sendNoticeLocked(ctl, "缺少 index", "error")
+			return
+		}
+		if *m.Index < 0 || *m.Index >= len(c.playlist) {
+			c.sendNoticeLocked(ctl, "播放列表索引无效", "error")
+			return
+		}
+		c.selectIndexLocked(*m.Index)
+	case "player":
+		c.handlePlayerActionLocked(ctl, m.Action, m.PositionMs)
+	default:
+		c.sendNoticeLocked(ctl, "未知操作: "+m.Type, "error")
+	}
+}
+
+func (c *Core) handleSelectLyricLocked(ctl *Ctl, songID, sourceID string) {
+	song := c.cat.Get(songID)
+	if song == nil {
+		c.sendNoticeLocked(ctl, "歌曲不存在", "error")
+		return
+	}
+	if sourceID != "" && song.Track(sourceID) == nil {
+		c.sendNoticeLocked(ctl, "歌词来源不存在", "error")
+		return
+	}
+	if sourceID == "" {
+		delete(c.lyricSel, songID)
+	} else {
+		c.lyricSel[songID] = sourceID
+	}
+	c.saveLocked()
+	for _, ct := range c.ctls {
+		if ct.State.DetailSong == songID {
+			ct.State.PreviewLyric = ""
+		}
+	}
+	c.ensureFinalForSongLocked(song)
+	c.ensureTopLocked()
+	c.broadcastAllLocked()
+	text := "已恢复自动选择歌词"
+	if sourceID != "" {
+		if tr := song.Track(sourceID); tr != nil {
+			text = "已选择歌词来源：" + tr.Source
+		}
+	}
+	c.sendNoticeLocked(ctl, text, "success")
+}
+
+func (c *Core) handleAddPlaylistLocked(ctl *Ctl, songID string) {
+	song := c.cat.Get(songID)
+	if song == nil {
+		c.sendNoticeLocked(ctl, "歌曲不存在", "error")
+		return
+	}
+	c.playlist = append(c.playlist, songID)
+	c.markHistoryLocked(songID)
+	c.saveLocked()
+	c.ensureTopLocked()
+	idx := len(c.playlist) - 1
+	if c.status == "idle" && c.curIdx < 0 {
+		c.selectIndexLocked(idx)
+	}
+	c.broadcastAllLocked()
+	c.sendNoticeLocked(ctl, "已加入播放列表："+song.Title, "success")
+}
+
+func (c *Core) handleRemovePlaylistLocked(ctl *Ctl, idx int) {
+	if idx < 0 || idx >= len(c.playlist) {
+		c.sendNoticeLocked(ctl, "播放列表索引无效", "error")
+		return
+	}
+	wasCurrent := c.curIdx == idx
+	removedID := c.playlist[idx]
+	removedSong := c.cat.Get(removedID)
+	c.playlist = append(c.playlist[:idx], c.playlist[idx+1:]...)
+	if len(c.playlist) == 0 {
+		c.stopLocked()
+	} else if wasCurrent {
+		newIdx := idx
+		if newIdx >= len(c.playlist) {
+			newIdx = len(c.playlist) - 1
+		}
+		c.curIdx = -1
+		c.selectIndexLocked(newIdx)
+	} else if c.curIdx > idx {
+		c.curIdx--
+	}
+	c.saveLocked()
+	c.ensureTopLocked()
+	c.broadcastAllLocked()
+	if removedSong != nil {
+		c.sendNoticeLocked(ctl, "已移除："+removedSong.Title, "info")
+	}
+}
+
+func (c *Core) handleClearPlaylistLocked(ctl *Ctl) {
+	c.playlist = nil
+	c.stopLocked()
+	c.saveLocked()
+	c.broadcastAllLocked()
+	c.sendNoticeLocked(ctl, "已清空播放列表", "info")
+}
+
+func (c *Core) handlePlayerActionLocked(ctl *Ctl, action string, posMs int64) {
+	switch action {
+	case "toggle":
+		switch c.status {
+		case "playing":
+			c.pauseLocked()
+		case "paused":
+			c.resumeLocked()
+		case "idle":
+			if len(c.playlist) > 0 {
+				idx := c.curIdx
+				if idx < 0 {
+					idx = 0
+				}
+				c.selectIndexLocked(idx)
+			}
+		case "error":
+			if c.curIdx >= 0 {
+				c.selectIndexLocked(c.curIdx)
+			}
+		}
+	case "play":
+		switch c.status {
+		case "paused":
+			c.resumeLocked()
+		case "idle":
+			if len(c.playlist) > 0 {
+				idx := c.curIdx
+				if idx < 0 {
+					idx = 0
+				}
+				c.selectIndexLocked(idx)
+			}
+		case "error":
+			if c.curIdx >= 0 {
+				c.selectIndexLocked(c.curIdx)
+			}
+		}
+	case "pause":
+		if c.status == "playing" {
+			c.pauseLocked()
+		}
+	case "seek":
+		if c.curIdx >= 0 && (c.status == "playing" || c.status == "paused") {
+			pos := clampInt64(posMs, 0, c.dur)
+			c.position = pos
+			c.enqueueToMVLocked(map[string]any{"type": "seek", "positionMs": pos})
+			c.broadcastPlayerLocked()
+		}
+	case "next":
+		c.nextLocked()
+	case "prev":
+		c.prevLocked()
+	default:
+		c.sendNoticeLocked(ctl, "未知控制动作: "+action, "error")
+	}
+}
