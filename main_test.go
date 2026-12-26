@@ -838,50 +838,6 @@ func TestLegalAcceptancePerControllerAndPersist(t *testing.T) {
 	}
 }
 
-func TestShouldSkipFinalContextUpdate(t *testing.T) {
-	cfg := testConfig(t)
-	core, err := NewCore(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registerTestSongs(core)
-	song := core.cat.Get("test-01")
-	other := core.cat.Get("test-02")
-	core.playlist = []string{song.ID, other.ID}
-	core.curIdx = 0
-	core.status = "playing"
-	tid := "src-a-word"
-	setFinal := func(id, track, status, stage, ctx string) {
-		core.media.mu.Lock()
-		core.media.final[id] = &FinalState{SongID: id, TrackID: track, Status: status, Stage: stage, ContextKey: ctx}
-		core.media.mu.Unlock()
-	}
-	newCtx := ComposeContext{Key: "new-context"}
-	oldCtx := ComposeContext{Key: "old-context"}
-
-	setFinal(song.ID, tid, "ready", "完成", "old-context")
-	if !core.shouldSkipFinalContextUpdateLocked(song, tid, newCtx) {
-		t.Fatal("current playing song should keep its final context")
-	}
-	setFinal(song.ID, "src-b-line", "ready", "完成", "old-context")
-	if core.shouldSkipFinalContextUpdateLocked(song, tid, newCtx) {
-		t.Fatal("current song with a changed lyric track must not be skipped")
-	}
-	setFinal(other.ID, tid, "processing", "合成歌词与画面", "old-context")
-	if !core.shouldSkipFinalContextUpdateLocked(other, tid, newCtx) {
-		t.Fatal("active comp stage should finish before intro refresh")
-	}
-	setFinal(other.ID, tid, "processing", "拼接片头", "old-context")
-	if core.shouldSkipFinalContextUpdateLocked(other, tid, newCtx) {
-		t.Fatal("active intro/concat stage should be interrupted and redone")
-	}
-	setFinal(other.ID, tid, "ready", "完成", "old-context")
-	if core.shouldSkipFinalContextUpdateLocked(other, tid, newCtx) {
-		t.Fatal("ready non-current song should be refreshed")
-	}
-	_ = oldCtx
-}
-
 func TestASSWordOnlyLongWrap(t *testing.T) {
 	words := make([]Word, 0, 30)
 	var text string
@@ -920,5 +876,30 @@ func TestFinalQueueFIFO(t *testing.T) {
 	}
 	for _, ent := range m.finalCancel {
 		ent.cancel()
+	}
+}
+
+func TestFinalIgnoresPlaylistContext(t *testing.T) {
+	cfg := testConfig(t)
+	core, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := core.media
+	path := filepath.Join(m.finalDir, "ctx-test.mp4")
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	m.final["ctx-test"] = &FinalState{SongID: "ctx-test", TrackID: "track", ContextKey: "old", Status: "ready", Path: path, ComposeKey: m.composeKey(), Rev: "rev"}
+	m.mu.Unlock()
+	m.EnsureFinal(&Song{ID: "ctx-test"}, "track", ComposeContext{Key: "new"})
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.finalQueue) != 0 {
+		t.Fatalf("playlist context change must not requeue final: %+v", m.finalQueue)
+	}
+	if got := m.final["ctx-test"]; got == nil || got.Rev != "rev" || got.ContextKey != "old" {
+		t.Fatalf("existing final should be reused: %+v", got)
 	}
 }

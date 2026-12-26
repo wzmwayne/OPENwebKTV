@@ -133,11 +133,19 @@ type noticeMsg struct {
 }
 
 type mvLoadMsg struct {
-	Type       string `json:"type"`
-	SongID     string `json:"songId"`
-	URL        string `json:"url"`
-	PositionMs int64  `json:"positionMs"`
-	Playing    bool   `json:"playing"`
+	Type            string   `json:"type"`
+	SongID          string   `json:"songId"`
+	URL             string   `json:"url"`
+	PositionMs      int64    `json:"positionMs"`
+	Playing         bool     `json:"playing"`
+	IntroMs         int64    `json:"introMs"`
+	Title           string   `json:"title,omitempty"`
+	IntroPlaylist   []string `json:"introPlaylist,omitempty"`
+	IntroLegal      []string `json:"introLegal,omitempty"`
+	IntroPrompt     string   `json:"introPrompt,omitempty"`
+	QRURL           string   `json:"qrUrl,omitempty"`
+	WatermarkTop    string   `json:"watermarkTop,omitempty"`
+	WatermarkBottom string   `json:"watermarkBottom,omitempty"`
 }
 
 type ctlMsg struct {
@@ -731,34 +739,6 @@ func (c *Core) composeContextForSongLocked(songID string) ComposeContext {
 	return ComposeContext{Key: fmt.Sprintf("none|%s|p%d", songID, songPageNumber(c.cat.Get(songID))), List: titles, Next: ""}
 }
 
-// finalStageDependsOnPlaylistContext 判断当前成片阶段是否依赖播放列表上下文（片头/拼接）。
-// 元数据准备、合成歌词与画面不依赖播放列表上下文，不应因为它们而打断。
-func finalStageDependsOnPlaylistContext(stage string) bool {
-	return stage == "生成片头" || stage == "拼接片头" || strings.HasPrefix(stage, "生成片头") || strings.HasPrefix(stage, "拼接片头")
-}
-
-// shouldSkipFinalContextUpdateLocked 决定播放列表变化时是否暂缓当前歌曲的成片上下文更新：
-// 1. 正在播放/暂停的当前歌曲保持不变；
-// 2. 非当前歌曲若正在做与上下文无关的准备或合成，允许它完成，完成后由 notifyMedia 触发片头/拼接重做；
-// 3. 若正在生成片头/拼接片头，则返回 false，交给 Media.EnsureFinal 取消并重做。
-func (c *Core) shouldSkipFinalContextUpdateLocked(song *Song, tid string, ctx ComposeContext) bool {
-	if c.media == nil || song == nil {
-		return false
-	}
-	fs := c.media.FinalState(song.ID)
-	if fs.Status == "" {
-		return false
-	}
-	isCurrent := c.curIdx >= 0 && c.curIdx < len(c.playlist) && c.playlist[c.curIdx] == song.ID
-	if isCurrent && (c.status == "playing" || c.status == "paused") {
-		return fs.TrackID == tid && (fs.Status == "ready" || fs.Status == "processing" || fs.Status == "pending")
-	}
-	if fs.Status == "processing" && fs.TrackID == tid && fs.ContextKey != ctx.Key && !finalStageDependsOnPlaylistContext(fs.Stage) {
-		return true
-	}
-	return false
-}
-
 func (c *Core) ensureFinalForSongLocked(song *Song) {
 	if song == nil {
 		return
@@ -770,11 +750,38 @@ func (c *Core) ensureFinalForSongLocked(song *Song) {
 	if tid == "" {
 		return
 	}
-	ctx := c.composeContextForSongLocked(song.ID)
-	if c.shouldSkipFinalContextUpdateLocked(song, tid, ctx) {
+	c.media.EnsureFinal(song, tid, c.composeContextForSongLocked(song.ID))
+	c.activatePreparingCurrentLocked()
+}
+
+func (c *Core) activatePreparingCurrentLocked() {
+	if c.media == nil || c.status != "preparing" || c.curIdx < 0 || c.curIdx >= len(c.playlist) {
 		return
 	}
-	c.media.EnsureFinal(song, tid, ctx)
+	song := c.cat.Get(c.playlist[c.curIdx])
+	if song == nil {
+		return
+	}
+	desired := c.desiredTrackIDLocked(song)
+	if desired == "" {
+		return
+	}
+	fs := c.media.FinalState(song.ID)
+	if fs.TrackID != desired {
+		return
+	}
+	switch fs.Status {
+	case "ready":
+		if fs.Rev != "" {
+			c.activateReadyLocked(song, fs, 0, true)
+		}
+	case "failed":
+		c.status = "error"
+		c.loadErr = fs.Error
+		c.dur = 0
+		c.enqueueToMVLocked(map[string]any{"type": "unload"})
+		c.broadcastPlayerLocked()
+	}
 }
 
 func (c *Core) ensureFinalAtLocked(idx int) {
@@ -792,11 +799,8 @@ func (c *Core) ensureFinalAtLocked(idx int) {
 	if tid == "" {
 		return
 	}
-	ctx := c.composeContextAtLocked(idx)
-	if c.shouldSkipFinalContextUpdateLocked(song, tid, ctx) {
-		return
-	}
-	c.media.EnsureFinal(song, tid, ctx)
+	c.media.EnsureFinal(song, tid, c.composeContextAtLocked(idx))
+	c.activatePreparingCurrentLocked()
 }
 
 // ensureSongInfoAsyncLocked 获取 B 站视频分 P 信息（每个视频只拉一次；失败 30 秒后可重试）。
@@ -1074,17 +1078,7 @@ func (c *Core) ensureTopLocked() {
 	if n > 3 {
 		n = 3
 	}
-	for i := 0; i < len(c.playlist); i++ {
-		if i >= n {
-			// 前 3 首始终预处理；其余歌曲只有在已有成片状态时才更新片头/拼接，
-			// 避免为整个播放列表启动新的下载或合成。
-			if c.media == nil {
-				continue
-			}
-			if c.media.FinalState(c.playlist[i]).Status == "" {
-				continue
-			}
-		}
+	for i := 0; i < n; i++ {
 		c.ensureFinalAtLocked(i)
 	}
 }
@@ -1130,6 +1124,21 @@ func (c *Core) prepareDisplayLocked(song *Song, fs FinalState) (status, stage st
 		status, stage, progress = "processing", metadataPrepStage("获取歌词"), 0
 	}
 	return
+}
+
+func (c *Core) introDurationMs() int64 {
+	if c.cfg.IntroMs <= 0 {
+		return 0
+	}
+	return c.cfg.IntroMs
+}
+
+// totalDurMs 返回包含 HTML 片头的整首播放时长；finalDur 为实际 MP4 时长。
+func (c *Core) totalDurMs(finalDur int64) int64 {
+	if finalDur <= 0 {
+		return finalDur
+	}
+	return finalDur + c.introDurationMs()
 }
 
 func (c *Core) playerViewLocked() PlayerView {
@@ -1179,16 +1188,11 @@ func (c *Core) playlistViewLocked() []PlaylistView {
 			continue
 		}
 		desired := c.desiredTrackIDLocked(song)
-		ctx := c.composeContextAtLocked(i)
 		fs := c.media.FinalState(id)
 		status, stage, errStr, finalDur, progress := "pending", "排队中", "", int64(0), 0
-		matched := fs.TrackID == desired && desired != "" && fs.ContextKey == ctx.Key
-		if !matched && i == c.curIdx && (c.status == "playing" || c.status == "paused") && fs.TrackID == desired && fs.Status == "ready" && c.loadedSong == id && c.loadedRev == fs.Rev {
-			// 当前播放的成片上下文被冻结：播放列表变化不重做片头，列表仍显示成片就绪。
-			matched = true
-		}
+		matched := fs.TrackID == desired && desired != ""
 		if matched && fs.Status == "ready" {
-			status, stage, finalDur, progress = "ready", "完成", fs.DurMs, 100
+			status, stage, finalDur, progress = "ready", "完成", c.totalDurMs(fs.DurMs), 100
 		} else if matched && fs.Status == "failed" {
 			status, stage, errStr, progress = "failed", "失败", fs.Error, 0
 		} else {
@@ -1388,27 +1392,43 @@ func (c *Core) enqueueToMVLocked(msg any) {
 	}
 }
 
+func (c *Core) mvLoadMessageLocked(pos int64, playing bool) mvLoadMsg {
+	msg := mvLoadMsg{Type: "load", SongID: c.loadedSong, URL: c.loadedURL, PositionMs: pos, Playing: playing, IntroMs: c.introDurationMs()}
+	if c.curIdx >= 0 && c.curIdx < len(c.playlist) {
+		if song := c.cat.Get(c.playlist[c.curIdx]); song != nil {
+			msg.Title = song.Title
+			msg.IntroPlaylist = append([]string(nil), c.composeContextAtLocked(c.curIdx).List...)
+			msg.IntroLegal = append([]string(nil), introLegalLines...)
+			msg.IntroPrompt = introPauseText
+			msg.QRURL = "/qr/mobile.png"
+			msg.WatermarkTop = watermarkTopText
+			msg.WatermarkBottom = watermarkBottomText
+		}
+	}
+	return msg
+}
+
 func (c *Core) sendLoadToClientLocked(cl *wsClient, pos int64, playing bool) {
 	if c.curIdx < 0 || c.loadedURL == "" {
 		return
 	}
-	cl.enqueue(mustJSON(mvLoadMsg{Type: "load", SongID: c.loadedSong, URL: c.loadedURL, PositionMs: pos, Playing: playing}))
+	cl.enqueue(mustJSON(c.mvLoadMessageLocked(pos, playing)))
 }
 
 func (c *Core) sendLoadLocked(pos int64, playing bool) {
 	if c.curIdx < 0 || c.loadedURL == "" {
 		return
 	}
-	c.enqueueToMVLocked(mvLoadMsg{Type: "load", SongID: c.loadedSong, URL: c.loadedURL, PositionMs: pos, Playing: playing})
+	c.enqueueToMVLocked(c.mvLoadMessageLocked(pos, playing))
 }
 
 func (c *Core) activateReadyLocked(song *Song, fs FinalState, pos int64, playing bool) {
 	c.loadedSong = song.ID
 	c.loadedURL = "/media/final/" + song.ID + ".mp4?v=" + fs.Rev
 	c.loadedRev = fs.Rev
-	c.dur = fs.DurMs
-	if fs.DurMs > 0 {
-		pos = clampInt64(pos, 0, fs.DurMs)
+	c.dur = c.totalDurMs(fs.DurMs)
+	if c.dur > 0 {
+		pos = clampInt64(pos, 0, c.dur)
 	} else if pos < 0 {
 		pos = 0
 	}
@@ -1446,17 +1466,16 @@ func (c *Core) selectIndexLocked(idx int) {
 		c.broadcastPlayerLocked()
 		return
 	}
-	ctx := c.composeContextAtLocked(idx)
 	desired := c.desiredTrackIDLocked(song)
 	if desired != "" {
-		c.media.EnsureFinal(song, desired, ctx)
+		c.media.EnsureFinal(song, desired, c.composeContextAtLocked(idx))
 	}
 	fs := c.media.FinalState(song.ID)
-	if fs.TrackID == desired && fs.ContextKey == ctx.Key && fs.Status == "ready" && fs.Rev != "" {
+	if fs.TrackID == desired && fs.Status == "ready" && fs.Rev != "" {
 		c.activateReadyLocked(song, fs, 0, true)
 		return
 	}
-	if fs.TrackID == desired && fs.ContextKey == ctx.Key && fs.Status == "failed" {
+	if fs.TrackID == desired && fs.Status == "failed" {
 		c.status = "error"
 		c.loadErr = fs.Error
 	}
@@ -1569,17 +1588,16 @@ func (c *Core) notifyMedia(songID string) {
 		song := c.cat.Get(songID)
 		if song != nil {
 			desired := c.desiredTrackIDLocked(song)
-			ctx := c.composeContextAtLocked(c.curIdx)
 			fs := c.media.FinalState(songID)
-			if fs.TrackID == desired && fs.ContextKey == ctx.Key {
+			if fs.TrackID == desired {
 				switch fs.Status {
 				case "ready":
 					if c.status == "preparing" {
 						c.activateReadyLocked(song, fs, 0, true)
 					} else if (c.status == "playing" || c.status == "paused") && (c.loadedRev != fs.Rev || c.loadedSong != songID) {
 						pos := c.position
-						if fs.DurMs > 0 && pos > fs.DurMs {
-							pos = fs.DurMs
+						if c.dur > 0 && pos > c.dur {
+							pos = c.dur
 						}
 						playing := c.status == "playing"
 						c.activateReadyLocked(song, fs, pos, playing)
@@ -1593,18 +1611,6 @@ func (c *Core) notifyMedia(songID string) {
 						c.broadcastPlayerLocked()
 					}
 				}
-			}
-		}
-	}
-	if song := c.cat.Get(songID); song != nil && c.inPlaylistLocked(songID) {
-		isCurrentPlaying := c.curIdx >= 0 && c.curIdx < len(c.playlist) && c.playlist[c.curIdx] == songID && (c.status == "playing" || c.status == "paused")
-		if !isCurrentPlaying {
-			desired := c.desiredTrackIDLocked(song)
-			ctx := c.composeContextForSongLocked(songID)
-			fs := c.media.FinalState(songID)
-			if desired != "" && fs.Status == "ready" && fs.TrackID == desired && fs.ContextKey != ctx.Key {
-				// 元数据/合成阶段完成后才拿到新上下文：复用 comp，重新生成片头并拼接。
-				c.ensureFinalForSongLocked(song)
 			}
 		}
 	}

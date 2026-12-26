@@ -30,6 +30,21 @@
   #idle .legal-note { font-size: clamp(0.72rem, 1.15vw, 0.95rem); line-height: 1.55; color: var(--mdst-color-muted); max-width: 48rem; }
   #idle .legal-links { font-size: 0.82rem; }
   #idle .legal-links a { color: var(--mdst-color-muted); text-decoration: underline; }
+
+  #intro { position: fixed; inset: 0; z-index: 15; background: #0e0e0e; color: #e6e6e6; overflow: hidden; opacity: 0; transition: opacity 0.2s ease; font-family: var(--mdst-font-sans); pointer-events: none; }
+  #intro.show { opacity: 1; }
+  #intro[hidden] { display: none !important; }
+  #intro .intro-label { position: absolute; left: 6.25%; top: 10%; color: #8c8c8c; font-size: clamp(0.75rem, 1.2vw, 1.35rem); }
+  #intro .intro-title { position: absolute; left: 6.25%; top: 16%; width: calc(100% - 6.25% - 30%); font-size: clamp(1.4rem, 3vw, 3rem); font-weight: 700; color: #e6e6e6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #intro .intro-head { position: absolute; left: 6.25%; top: 28%; color: #8c8c8c; font-size: clamp(0.7rem, 1.15vw, 1.25rem); }
+  #intro .intro-list { position: absolute; left: 6.25%; top: 33%; margin: 0; padding: 0 0 0 1.1em; color: #e6e6e6; font-size: clamp(0.85rem, 1.6vw, 1.7rem); line-height: 1.5; width: 75%; }
+  #intro .intro-legal { position: absolute; left: 6.25%; top: 60%; width: 82%; color: #d0d0d0; font-size: clamp(0.65rem, 1.05vw, 1.05rem); line-height: 1.55; }
+  #intro .intro-legal div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #intro .intro-prompt { position: absolute; left: 50%; top: 84%; transform: translateX(-50%); color: #fff; font-size: clamp(0.9rem, 1.5vw, 1.45rem); white-space: nowrap; }
+  #intro .intro-qr { position: absolute; right: 1.8%; bottom: 1.8%; width: min(25vh, 280px); height: auto; opacity: 0.6; background: #fff; padding: 0.4rem; border-radius: 0.5rem; box-sizing: border-box; }
+  #intro .intro-wm { position: absolute; color: rgba(255,255,255,0.82); text-shadow: 0 1px 2px rgba(0,0,0,0.65); font-size: clamp(0.7rem, 1.05vw, 1.05rem); white-space: nowrap; }
+  #intro .intro-wm-top { left: 1.5%; top: 1.5%; }
+  #intro .intro-wm-bottom { left: 1.5%; bottom: 1.5%; }
 </style>
 </head>
 <body class="mdst-ui mv">
@@ -48,6 +63,17 @@
     <div class="legal-links"><a href="/legal">完整免责声明与使用条款</a></div>
   </div>
 </div>
+<div id="intro" hidden>
+  <div class="intro-label">当前播放</div>
+  <div class="intro-title" id="introTitle"></div>
+  <div class="intro-head">播放列表前 5 首</div>
+  <ol class="intro-list" id="introList"></ol>
+  <img class="intro-qr" id="introQr" src="/qr/mobile.png" alt="控制端二维码">
+  <div class="intro-legal" id="introLegal"></div>
+  <div class="intro-prompt" id="introPrompt">请暂停阅读以上声明</div>
+  <div class="intro-wm intro-wm-top" id="introWmTop"></div>
+  <div class="intro-wm intro-wm-bottom" id="introWmBottom"></div>
+</div>
 <div id="prompt" hidden role="button" tabindex="0">
   <div>按 <span class="k">回车</span> / <span class="k">OK</span> / 任意方向键 / 点击屏幕 开始播放</div>
   <span class="pulse">浏览器阻止了自动播放</span>
@@ -59,6 +85,14 @@
   var promptEl = document.getElementById('prompt');
   var offlineEl = document.getElementById('offline');
   var noCtlEl = document.getElementById('noCtl');
+  var introEl = document.getElementById('intro');
+  var introTitleEl = document.getElementById('introTitle');
+  var introListEl = document.getElementById('introList');
+  var introLegalEl = document.getElementById('introLegal');
+  var introPromptEl = document.getElementById('introPrompt');
+  var introQrEl = document.getElementById('introQr');
+  var introWmTopEl = document.getElementById('introWmTop');
+  var introWmBottomEl = document.getElementById('introWmBottom');
   var ws = null;
   var wantPlaying = false;
   var blocked = false;
@@ -66,6 +100,11 @@
   var currentSong = '';
   var currentUrl = '';
   var lastReport = 0;
+  var introMs = 0;
+  var introActive = false;
+  var introPosMs = 0;
+  var introLastTick = 0;
+  var introHideTimer = null;
 
   function wsSend(obj) {
     if (ws && ws.readyState === 1) {
@@ -73,16 +112,121 @@
     }
   }
 
+  function renderIntro(msg) {
+    introMs = Math.max(0, Number(msg.introMs) || 0);
+    if (!introEl) return;
+    introTitleEl.textContent = msg.title || '';
+    introListEl.innerHTML = '';
+    var list = Array.isArray(msg.introPlaylist) ? msg.introPlaylist : [];
+    for (var i = 0; i < list.length && i < 5; i++) {
+      var li = document.createElement('li');
+      li.textContent = list[i] || '';
+      introListEl.appendChild(li);
+    }
+    introLegalEl.innerHTML = '';
+    var legal = Array.isArray(msg.introLegal) ? msg.introLegal : [];
+    for (var j = 0; j < legal.length; j++) {
+      var line = document.createElement('div');
+      line.textContent = legal[j] || '';
+      introLegalEl.appendChild(line);
+    }
+    introPromptEl.textContent = msg.introPrompt || '请暂停阅读以上声明';
+    introWmTopEl.textContent = msg.watermarkTop || '请勿二次分发';
+    introWmBottomEl.textContent = msg.watermarkBottom || 'github:wzmwayne/OPENwebKTV';
+    if (msg.qrUrl) introQrEl.src = msg.qrUrl;
+  }
+
+  function showIntro() {
+    if (!introEl || introMs <= 0) return;
+    if (introHideTimer) { clearTimeout(introHideTimer); introHideTimer = null; }
+    introEl.hidden = false;
+    void introEl.offsetWidth;
+    introEl.classList.add('show');
+  }
+
+  function hideIntro() {
+    if (!introEl) return;
+    introEl.classList.remove('show');
+    if (introHideTimer) clearTimeout(introHideTimer);
+    introHideTimer = setTimeout(function () {
+      introHideTimer = null;
+      if (!introActive) introEl.hidden = true;
+    }, 220);
+  }
+
+  function hideIntroNow() {
+    if (introHideTimer) { clearTimeout(introHideTimer); introHideTimer = null; }
+    if (introEl) {
+      introEl.hidden = true;
+      introEl.classList.remove('show');
+    }
+  }
+
+  function enterIntro(posMs) {
+    introActive = true;
+    introPosMs = Math.max(0, Math.min(introMs, Number(posMs) || 0));
+    introLastTick = performance.now();
+    pendingPosMs = introPosMs;
+    showIntro();
+    hidePrompt();
+    try { video.pause(); } catch (e) {}
+    if (video.readyState >= 1) {
+      try { video.currentTime = 0; } catch (e) {}
+    }
+  }
+
+  function leaveIntro() {
+    introActive = false;
+    introPosMs = introMs;
+    hideIntro();
+  }
+
+  function finishIntro() {
+    if (!introActive) return;
+    introActive = false;
+    introPosMs = introMs;
+    pendingPosMs = introMs;
+    hideIntro();
+    if (video.readyState >= 1) {
+      try { video.currentTime = 0; } catch (e) {}
+    }
+    if (wantPlaying) tryPlay();
+    else { try { video.pause(); } catch (e) {} }
+    sendTime(true);
+  }
+
+  function tickIntro() {
+    if (!introActive) {
+      introLastTick = performance.now();
+      return;
+    }
+    var now = performance.now();
+    if (!wantPlaying) {
+      introLastTick = now;
+      return;
+    }
+    var dt = now - introLastTick;
+    introLastTick = now;
+    if (dt <= 0) return;
+    introPosMs += dt;
+    if (introPosMs >= introMs) {
+      introPosMs = introMs;
+      finishIntro();
+    }
+  }
+
   function sendTime(force) {
-    if (!video.currentSrc || video.readyState < 1) return;
+    if (!introActive && (!video.currentSrc || video.readyState < 1)) return;
     var now = performance.now();
     if (!force && now - lastReport < 200) return;
     lastReport = now;
+    var posMs = introActive ? introPosMs : introMs + (video.currentTime || 0) * 1000;
+    var videoDurMs = (video.duration && isFinite(video.duration)) ? video.duration * 1000 : 0;
     wsSend({
       type: 'time',
-      positionMs: Math.round((video.currentTime || 0) * 1000),
-      durationMs: Math.round((video.duration || 0) * 1000),
-      playing: !video.paused && !video.ended,
+      positionMs: Math.round(posMs),
+      durationMs: Math.round(introMs + videoDurMs),
+      playing: introActive ? wantPlaying : (!video.paused && !video.ended),
       blocked: blocked
     });
   }
@@ -101,6 +245,10 @@
   }
 
   function tryPlay() {
+    if (introActive) {
+      introLastTick = performance.now();
+      return;
+    }
     if (!video.currentSrc) return;
     try {
       var p = video.play();
@@ -128,6 +276,11 @@
     wantPlaying = false;
     currentSong = '';
     currentUrl = '';
+    introActive = false;
+    introPosMs = 0;
+    introMs = 0;
+    pendingPosMs = 0;
+    hideIntroNow();
     try { video.pause(); } catch (e) {}
     video.removeAttribute('src');
     video.load();
@@ -136,10 +289,21 @@
   }
 
   function seekTo(ms) {
+    var virtualMs = Math.max(0, Number(ms) || 0);
+    pendingPosMs = virtualMs;
+    if (introMs > 0 && virtualMs < introMs) {
+      enterIntro(virtualMs);
+      return;
+    }
+    leaveIntro();
+    var videoMs = Math.max(0, virtualMs - introMs);
     if (video.readyState >= 1) {
-      try { video.currentTime = Math.max(0, ms / 1000); } catch (e) {}
-    } else {
-      pendingPosMs = ms;
+      try { video.currentTime = videoMs / 1000; } catch (e) {}
+    }
+    if (wantPlaying) tryPlay();
+    else {
+      try { video.pause(); } catch (e) {}
+      hidePrompt();
     }
   }
 
@@ -148,25 +312,37 @@
     var songId = msg.songId || '';
     var url = msg.url || '';
     pendingPosMs = Number(msg.positionMs) || 0;
+    renderIntro(msg);
     if (currentSong === songId && currentUrl === url && video.readyState >= 1) {
       seekTo(pendingPosMs);
-      if (wantPlaying) tryPlay();
-      else { video.pause(); hidePrompt(); }
       return;
     }
     currentSong = songId;
     currentUrl = url;
-    video.pause();
+    try { video.pause(); } catch (e) {}
     idle.classList.add('hidden');
     hidePrompt();
     video.src = url;
     video.load();
+    if (introMs > 0 && pendingPosMs < introMs) {
+      enterIntro(pendingPosMs);
+    } else {
+      leaveIntro();
+    }
   }
 
   video.addEventListener('loadedmetadata', function () {
-    if (pendingPosMs > 0) seekTo(pendingPosMs);
-    if (wantPlaying) tryPlay();
-    else video.pause();
+    if (introActive) {
+      try { video.pause(); } catch (e) {}
+      try { video.currentTime = 0; } catch (e) {}
+    } else {
+      var videoMs = Math.max(0, pendingPosMs - introMs);
+      if (videoMs > 0) {
+        try { video.currentTime = videoMs / 1000; } catch (e) {}
+      }
+      if (wantPlaying) tryPlay();
+      else { try { video.pause(); } catch (e) {} }
+    }
     sendTime(true);
   });
   video.addEventListener('play', function () { hidePrompt(); sendTime(true); });
@@ -208,16 +384,23 @@
         break;
       case 'play':
         wantPlaying = true;
-        tryPlay();
+        if (introActive) {
+          introLastTick = performance.now();
+          sendTime(true);
+        } else {
+          tryPlay();
+        }
         break;
       case 'pause':
         wantPlaying = false;
-        try { video.pause(); } catch (e) {}
+        if (!introActive) {
+          try { video.pause(); } catch (e) {}
+        }
         hidePrompt();
+        sendTime(true);
         break;
       case 'seek':
-        pendingPosMs = Number(msg.positionMs) || 0;
-        seekTo(pendingPosMs);
+        seekTo(Number(msg.positionMs) || 0);
         break;
       case 'unload':
         stopVideo();
@@ -249,7 +432,7 @@
 
   var idleUrl = document.getElementById('idleUrl');
   if (idleUrl) idleUrl.textContent = location.origin + '/mobile/';
-  setInterval(function () { sendTime(false); }, 250);
+  setInterval(function () { tickIntro(); sendTime(false); }, 250);
   connect();
 })();
 </script>

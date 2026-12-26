@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -418,7 +419,8 @@ func (m *Media) EnsureFinal(song *Song, trackID string, ctx ComposeContext) {
 	}
 	m.mu.Lock()
 	if st := m.final[song.ID]; st != nil {
-		if st.TrackID == trackID && st.ContextKey == ctx.Key {
+		// 片头已改由 MV 页面用 HTML 布局绘制，成片只包含合成层，不再依赖播放列表上下文。
+		if st.TrackID == trackID {
 			if st.Status == "ready" && st.ComposeKey == m.composeKey() && fileExists(st.Path) {
 				m.mu.Unlock()
 				return
@@ -644,7 +646,7 @@ func (m *Media) ensureCompCache(jobCtx context.Context, song *Song, trackID stri
 	}
 	tmpOut := filepath.Join(workDir, "comp.mp4")
 	if err := m.composeMV(jobCtx, raw, workDir, tmpOut, hasLyrics, func(p int) {
-		m.stageFinalProgress(song.ID, gen, "合成歌词与画面", 15+p*75/100)
+		m.stageFinalProgress(song.ID, gen, "合成歌词与画面", 15+p*84/100)
 	}); err != nil {
 		return "", 0, err
 	}
@@ -788,15 +790,7 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 		m.failFinal(song.ID, gen, err)
 		return
 	}
-	introPath, introDur, err := m.ensureIntroCache(jobCtx, song, ctx, gen)
-	if err != nil {
-		if errors.Is(err, errStaleJob) || jobCtx.Err() != nil {
-			return
-		}
-		m.failFinal(song.ID, gen, err)
-		return
-	}
-	if !m.stageFinalProgress(song.ID, gen, "拼接片头", 99) {
+	if !m.stageFinalProgress(song.ID, gen, "合成歌词与画面", 99) {
 		return
 	}
 	workDir, err := os.MkdirTemp(m.tmpDir, "final-"+song.ID+"-")
@@ -806,18 +800,16 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 	}
 	defer os.RemoveAll(workDir)
 	outTmp := filepath.Join(workDir, "final.mp4")
-	totalDur := introDur + compDur
-	if err := m.concatFinal(jobCtx, workDir, introPath, compPath, outTmp, totalDur, nil); err != nil {
-		if errors.Is(err, errStaleJob) || jobCtx.Err() != nil {
-			return
-		}
+	// 片头不再烧录进视频；成片直接使用合成层，播放时由 MV 页面先展示 HTML 片头。
+	if err := linkOrCopy(compPath, outTmp); err != nil {
 		m.failFinal(song.ID, gen, err)
 		return
 	}
 	dur, err := m.probeDurMs(outTmp)
 	if err != nil || dur <= 0 {
-		m.failFinal(song.ID, gen, fmt.Errorf("成片时长探测失败: %v", err))
-		return
+		if dur <= 0 {
+			dur = compDur
+		}
 	}
 	if jobCtx.Err() != nil {
 		return
@@ -923,6 +915,26 @@ func (m *Media) composeMV(jobCtx context.Context, raw RawState, workDir, outPath
 	return runFFmpegCmdProgress(jobCtx, m.cfg, workDir, raw.DurMs, onProgress, args...)
 }
 
+func linkOrCopy(src, dst string) error {
+	if err := os.Link(src, dst); err == nil {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
 func (m *Media) concatFinal(jobCtx context.Context, workDir, introPath, compPath, outPath string, totalMs int64, onProgress func(int)) error {
 	var list strings.Builder
 	if introPath != "" {
@@ -969,7 +981,7 @@ func (m *Media) concatFinal(jobCtx context.Context, workDir, introPath, compPath
 func (m *Media) QRPath() string { return m.qrPath }
 
 func (m *Media) composeKey() string {
-	return fmt.Sprintf("v11|%s|%d|%d|%d|%d|%s|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.AssFont, m.mvSrc.Name(), m.cfg.VideoEncoder)
+	return fmt.Sprintf("v12|%s|%d|%d|%d|%s|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.AssFont, m.mvSrc.Name(), m.cfg.VideoEncoder)
 }
 
 func (m *Media) ComposedURL(songID, rev string) string {

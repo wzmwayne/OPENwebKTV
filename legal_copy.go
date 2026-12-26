@@ -2,7 +2,7 @@ package main
 
 import "fmt"
 
-const watermarkTopText = "内容版权归原作者所有 · 禁止二次使用"
+const watermarkTopText = "请勿二次分发"
 const watermarkBottomText = "github:wzmwayne/OPENwebKTV"
 
 var introLegalLines = []string{

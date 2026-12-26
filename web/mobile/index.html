@@ -174,7 +174,7 @@
           <h2 class="section-title">播放列表 <span id="playlistCount" class="mdst-muted section-count"></span></h2>
           <button id="clearPlaylistBtn" type="button" class="mdst-button mdst-button--sm mdst-danger">清空</button>
         </div>
-        <div class="hint-line mdst-muted">前 3 首会自动预处理成片（片头 + 歌词 + MV + 二维码）。</div>
+        <div class="hint-line mdst-muted">前 3 首会自动预处理成片（MV + 歌词 + 二维码）；片头由 MV 端用 HTML 布局显示。</div>
         <div id="playlistBox" class="playlist-box"></div>
       </div>
     </section>
@@ -646,7 +646,7 @@
         html += '<div class="mdst-card lyric-option no-lyrics-option' + (o.selected ? ' selected' : '') + '">' +
           '<div class="mdst-card__body">' +
             '<div class="option-head"><div class="option-source">无歌词</div><div class="tag-row">' + noneTags + '</div></div>' +
-            '<div class="option-meta mdst-muted">选择后成片不烧录歌词，只保留 MV、二维码与片头。</div>' +
+            '<div class="option-meta mdst-muted">选择后成片不烧录歌词，只保留 MV 与二维码；片头由 MV 端显示。</div>' +
           '</div>' +
           '<div class="mdst-card__footer option-actions">' +
             '<button type="button" class="mdst-button mdst-button--sm' + (o.selected ? '' : ' mdst-button--solid') + '" data-select="' + esc(o.id) + '"' + (o.selected ? ' disabled' : '') + '>' + (o.selected ? '已选择' : '使用无歌词') + '</button>' +
