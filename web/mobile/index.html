@@ -76,6 +76,7 @@
   .page-selector.hidden { display: none !important; }
   .page-selector select { flex: 1; min-width: 0; }
   .detail-actions .mdst-button { width: 100%; max-width: 56rem; }
+  .legal-link a { color: var(--mdst-color-muted); text-decoration: underline; }
   .playlist-item.current { background: var(--mdst-color-subtle); }
   .playlist-body { display: flex; align-items: flex-start; gap: var(--mdst-space-3); }
   .playlist-index { font-family: var(--mdst-font-mono); color: var(--mdst-color-muted); font-size: var(--mdst-text-sm); min-width: 1.5rem; padding-top: 0.15rem; }
@@ -199,6 +200,7 @@
           <button id="nextBtn" type="button" class="mdst-button mdst-button--lg ctrl-btn"><span>下一首</span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="17.6" y="5" width="2.4" height="14" rx="1"/><path d="M5 6.2v11.6a.8.8 0 0 0 1.28.64l8.12-5.8a.8.8 0 0 0 0-1.28L6.28 5.56A.8.8 0 0 0 5 6.2z"/></svg></button>
         </div>
         <div class="hint-line mdst-muted">所有操作由服务端状态机驱动；多个控制端共享同一个播放器。</div>
+        <div class="hint-line mdst-muted legal-link"><a href="/legal">关于 / 许可证与源代码</a></div>
       </div>
     </section>
   </main>

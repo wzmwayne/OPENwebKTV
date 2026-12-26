@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -39,8 +41,8 @@ func LoadConfig() Config {
 		Addr:         addr,
 		PublicURL:    public,
 		DataDir:      dataDir,
-		FFmpeg:       envOr("OWK_FFMPEG", "ffmpeg"),
-		FFprobe:      envOr("OWK_FFPROBE", "ffprobe"),
+		FFmpeg:       resolveToolPath("OWK_FFMPEG", "ffmpeg"),
+		FFprobe:      resolveToolPath("OWK_FFPROBE", "ffprobe"),
 		FontFile:     os.Getenv("OWK_FONT_FILE"),
 		AssFont:      envOr("OWK_ASS_FONT", "Noto Sans CJK SC"),
 		Width:        envInt("OWK_WIDTH", 1280),
@@ -56,6 +58,48 @@ func LoadConfig() Config {
 		cfg.FontFile = detectFontFile()
 	}
 	return cfg
+}
+
+// resolveToolPath 优先使用环境变量；未显式指定时依次查找 ./bin 与可执行文件旁的 bin 目录，
+// 找到可执行文件就使用，否则回退到 PATH 中的同名命令。
+func resolveToolPath(envKey, name string) string {
+	cwd, _ := os.Getwd()
+	exeDir := ""
+	if exe, err := os.Executable(); err == nil {
+		exeDir = filepath.Dir(exe)
+	}
+	return resolveToolPathFrom(envKey, name, cwd, exeDir)
+}
+
+// resolveToolPathFrom 可在测试中注入 cwd/exeDir；显式环境变量优先。
+func resolveToolPathFrom(envKey, name, cwd, exeDir string) string {
+	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+		return v
+	}
+	var dirs []string
+	if cwd != "" {
+		dirs = append(dirs, filepath.Join(cwd, "bin"))
+	}
+	if exeDir != "" {
+		dirs = append(dirs, filepath.Join(exeDir, "bin"))
+	}
+	names := []string{name}
+	if runtime.GOOS == "windows" {
+		names = append([]string{name + ".exe"}, names...)
+	}
+	for _, dir := range dirs {
+		for _, n := range names {
+			p := filepath.Join(dir, n)
+			st, err := os.Stat(p)
+			if err != nil || st.IsDir() {
+				continue
+			}
+			if runtime.GOOS == "windows" || st.Mode()&0o111 != 0 {
+				return p
+			}
+		}
+	}
+	return name
 }
 
 func envOr(key, def string) string {

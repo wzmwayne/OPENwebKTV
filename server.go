@@ -35,6 +35,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/mv/", s.handleMVPage)
 	s.mux.HandleFunc("/mobile", s.handleMobilePage)
 	s.mux.HandleFunc("/mobile/", s.handleMobilePage)
+	s.mux.HandleFunc("/legal", s.handleLegalPage)
+	s.mux.HandleFunc("/legal/", s.handleLegalPage)
 	s.mux.HandleFunc("/static/", s.handleStatic)
 	s.mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -74,6 +76,10 @@ func serveEmbeddedHTML(w http.ResponseWriter, r *http.Request, name string) {
 
 func (s *Server) handleMVPage(w http.ResponseWriter, r *http.Request) {
 	serveEmbeddedHTML(w, r, "web/mv/index.html")
+}
+
+func (s *Server) handleLegalPage(w http.ResponseWriter, r *http.Request) {
+	serveEmbeddedHTML(w, r, "web/legal/index.html")
 }
 
 func (s *Server) handleMobilePage(w http.ResponseWriter, r *http.Request) {

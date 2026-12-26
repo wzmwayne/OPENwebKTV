@@ -298,11 +298,10 @@ func (c *Core) loadState() {
 			})
 		}
 	}
-	for _, id := range st.Playlist {
-		if c.cat.Get(id) != nil {
-			c.playlist = append(c.playlist, id)
-		}
-	}
+	// 启动时始终清空播放列表：保留歌曲目录、历史、歌词选择与偏移等持久状态。
+	hadPlaylist := len(st.Playlist) > 0
+	c.playlist = nil
+	c.curIdx = -1
 	for _, id := range st.History {
 		if c.cat.Get(id) != nil {
 			found := false
@@ -321,6 +320,9 @@ func (c *Core) loadState() {
 		if id >= c.nextCtlID {
 			c.nextCtlID = id + 1
 		}
+	}
+	if hadPlaylist {
+		c.saveLocked()
 	}
 }
 

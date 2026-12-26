@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>OwK · 许可证与内容声明</title>
+<link rel="stylesheet" href="/static/noll-ui.min.css">
+<style>
+  html, body { margin: 0; padding: 0; background: var(--mdst-color-bg); color: var(--mdst-color-fg); font-family: var(--mdst-font-sans); }
+  .wrap { max-width: 52rem; margin: 0 auto; padding: 2rem 1.2rem 4rem; display: flex; flex-direction: column; gap: 1rem; }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+  .source { font-size: clamp(1rem, 2vw, 1.35rem); font-weight: 700; word-break: break-all; }
+  .source a { color: var(--mdst-color-fg); }
+  .card { padding: 1rem 1.1rem; border: 1px solid var(--mdst-color-border); border-radius: 0.75rem; background: var(--mdst-color-subtle); }
+  .card h2 { font-size: 1rem; margin: 0 0 0.5rem; }
+  .card p { margin: 0.5rem 0; line-height: 1.65; color: var(--mdst-color-fg); font-size: 0.95rem; }
+  .muted { color: var(--mdst-color-muted); font-size: 0.85rem; }
+  .links { display: flex; flex-wrap: wrap; gap: 0.75rem 1.1rem; font-size: 0.9rem; }
+  .links a { color: var(--mdst-color-fg); text-decoration: underline; }
+</style>
+</head>
+<body class="mdst-ui">
+<main class="wrap">
+  <div class="top">
+    <div><div class="muted">OPENwebKTV · OwK</div><h1>许可证与内容声明</h1></div>
+    <a class="mdst-button mdst-button--sm" href="/mv/">返回 MV 端</a>
+  </div>
+  <div class="card">
+    <h2>项目源代码（AGPL-3.0）</h2>
+    <p class="source"><a href="https://github.com/wzmwayne/OPENwebKTV" target="_blank" rel="noopener">https://github.com/wzmwayne/OPENwebKTV</a></p>
+    <p>本项目源代码以 GNU Affero General Public License v3.0 授权；通过网络与本程序交互的用户可依据 AGPL-3.0 获取对应源代码。</p>
+  </div>
+  <div class="card">
+    <h2>运行时内容版权</h2>
+    <p>运行中展示、缓存或合成的视频、音频、歌词等内容，版权归各自原作者或权利人所有；本项目不对外托管或分发这些内容，仅按用户操作在用户控制的本地环境中获取与合成。</p>
+    <p>合成输出仅供个人、家庭或局域网非商业播放；禁止倒卖、付费分发或冒充官方输出。本项目与 bilibili 等第三方平台无官方附属、合作、赞助或背书关系。</p>
+  </div>
+  <div class="card">
+    <h2>本地缓存</h2>
+    <p>为播放与合成，程序会在用户控制的 <code>data/</code> 目录缓存原始 MV、歌词解析结果、合成层、片头与成片。当前版本没有强制自动过期清理，用户可自行删除缓存。</p>
+  </div>
+  <div class="card">
+    <h2>完整条款</h2>
+    <div class="links">
+      <a href="https://github.com/wzmwayne/OPENwebKTV/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE（AGPL-3.0）</a>
+      <a href="https://github.com/wzmwayne/OPENwebKTV/blob/main/DISCLAIMER.md" target="_blank" rel="noopener">DISCLAIMER.md</a>
+      <a href="https://github.com/wzmwayne/OPENwebKTV/blob/main/EULA.md" target="_blank" rel="noopener">EULA.md</a>
+      <a href="https://github.com/wzmwayne/OPENwebKTV/blob/main/NOTICE" target="_blank" rel="noopener">NOTICE</a>
+    </div>
+    <p class="muted">EULA 仅约束项目维护者明确提供的官方服务、官方构建或官方合成输出的使用，不限制 AGPL-3.0 授予的源代码权利。本项目不主动分发预编译发行版。</p>
+  </div>
+</main>
+</body>
+</html>

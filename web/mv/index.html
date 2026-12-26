@@ -9,7 +9,7 @@
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
   body.mv { position: relative; color: var(--mdst-color-fg); font-family: var(--mdst-font-sans); }
   #video { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; background: #000; outline: none; }
-  #idle { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.6rem; color: var(--mdst-color-muted); background: var(--mdst-color-bg); text-align: center; padding: 2rem; }
+  #idle { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.7rem; color: var(--mdst-color-muted); background: var(--mdst-color-bg); text-align: center; padding: 1.2rem 1.2rem 2rem; overflow-y: auto; box-sizing: border-box; }
   #idle.hidden { display: none !important; }
   #idle .brand { color: var(--mdst-color-fg); font-size: clamp(2rem, 6vw, 4rem); font-weight: 700; letter-spacing: -0.03em; }
   #idle .sub { font-size: clamp(0.85rem, 1.4vw, 1.1rem); }
@@ -24,6 +24,12 @@
   #noCtl[hidden] { display: none !important; }
   #idleQr { width: clamp(140px, 22vw, 240px); height: auto; background: #fff; padding: 0.6rem; border-radius: 0.75rem; }
   #idle .sub2 { font-size: clamp(0.8rem, 1.4vw, 1rem); color: var(--mdst-color-muted); }
+  #idle .legal { margin-top: 0.5rem; width: min(54rem, 92vw); padding: 0.9rem 1.1rem; border: 1px solid var(--mdst-color-border); border-radius: 0.8rem; background: var(--mdst-color-subtle); box-shadow: var(--mdst-shadow); display: flex; flex-direction: column; align-items: center; gap: 0.35rem; }
+  #idle .legal-label { font-size: clamp(0.78rem, 1.25vw, 0.98rem); color: var(--mdst-color-muted); letter-spacing: 0.04em; }
+  #idle .legal-source { font-size: clamp(1.05rem, 2.1vw, 1.65rem); font-weight: 700; color: var(--mdst-color-fg); text-decoration: underline; word-break: break-all; }
+  #idle .legal-note { font-size: clamp(0.72rem, 1.15vw, 0.95rem); line-height: 1.55; color: var(--mdst-color-muted); max-width: 48rem; }
+  #idle .legal-links { font-size: 0.82rem; }
+  #idle .legal-links a { color: var(--mdst-color-muted); text-decoration: underline; }
 </style>
 </head>
 <body class="mdst-ui mv">
@@ -35,6 +41,12 @@
   <img id="idleQr" src="/qr/mobile.png" alt="控制端二维码">
   <div class="sub">等待播放 · 手机扫码控制点歌</div>
   <div class="sub2" id="idleUrl"></div>
+  <div class="legal">
+    <div class="legal-label">本项目源代码（AGPL-3.0）</div>
+    <a class="legal-source" href="https://github.com/wzmwayne/OPENwebKTV" target="_blank" rel="noopener">github.com/wzmwayne/OPENwebKTV</a>
+    <div class="legal-note">运行中获取或合成的视频、音频、歌词等内容版权归原作者所有；本项目不对外托管或分发上述内容，仅按用户操作在用户控制的本地环境缓存与合成。合成输出仅供个人或局域网非商业使用，禁止倒卖。本项目与 bilibili 等平台无官方关联。</div>
+    <div class="legal-links"><a href="/legal">完整免责声明与使用条款</a></div>
+  </div>
 </div>
 <div id="prompt" hidden role="button" tabindex="0">
   <div>按 <span class="k">回车</span> / <span class="k">OK</span> / 任意方向键 / 点击屏幕 开始播放</div>

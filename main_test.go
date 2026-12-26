@@ -733,3 +733,59 @@ func TestVideoEncodeArgsDefaultModerate(t *testing.T) {
 		t.Fatalf("unexpected nvenc args: %s", args)
 	}
 }
+
+func TestResolveToolPathPrefersLocalBin(t *testing.T) {
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ff := filepath.Join(binDir, "ffmpeg")
+	if err := os.WriteFile(ff, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OWK_FFMPEG", "")
+	if got := resolveToolPathFrom("OWK_FFMPEG", "ffmpeg", dir, ""); got != ff {
+		t.Fatalf("local bin ffmpeg = %q, want %q", got, ff)
+	}
+	t.Setenv("OWK_FFMPEG", "/custom/ffmpeg")
+	if got := resolveToolPathFrom("OWK_FFMPEG", "ffmpeg", dir, ""); got != "/custom/ffmpeg" {
+		t.Fatalf("env ffmpeg = %q", got)
+	}
+	t.Setenv("OWK_FFMPEG", "")
+	if got := resolveToolPathFrom("OWK_FFMPEG", "ffmpeg", t.TempDir(), ""); got != "ffmpeg" {
+		t.Fatalf("fallback ffmpeg = %q", got)
+	}
+}
+
+func TestStartupClearsPlaylist(t *testing.T) {
+	cfg := testConfig(t)
+	core1, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTestSongs(core1)
+	core1.mu.Lock()
+	core1.playlist = []string{"test-01"}
+	core1.saveLocked()
+	core1.mu.Unlock()
+	core2, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core2.mu.Lock()
+	defer core2.mu.Unlock()
+	if len(core2.playlist) != 0 {
+		t.Fatalf("playlist should be cleared on startup, got %v", core2.playlist)
+	}
+}
+
+func TestLegalPageEmbedded(t *testing.T) {
+	b, err := webFS.ReadFile("web/legal/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "github.com/wzmwayne/OPENwebKTV") {
+		t.Fatalf("legal page missing source URL")
+	}
+}

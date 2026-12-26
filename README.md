@@ -4,19 +4,29 @@
 
 > 当前阶段：搜索与 MV 已接入 B 站免登录接口（参考 vidlink：非签名搜索/取流，失败回退 WBI 签名；MV 限 720P 及以下、H.264 优先）；歌词以**网易云音乐**为主力（YRC 逐字优先，LRC 逐行兜底，多候选分别成卡片），并接入 **LRCLIB**（行级）、**AMLL TTML DB**（逐字补充）与 **酷狗 KRC**（逐字）；按 B 站 BV 号 + 分P落盘缓存（`data/lyrics/<bvid>-p<N>.json`）。
 
+> **许可证与内容声明**
+> 本项目源代码以 AGPL-3.0 授权。运行中获取的视频、歌词等第三方内容版权归原作者所有。
+> 本项目不对外托管或分发上述内容。合成输出仅供个人/局域网非商业使用，禁止倒卖。
+> 详见 [DISCLAIMER.md](DISCLAIMER.md)、[EULA.md](EULA.md) 与 [NOTICE](NOTICE)；页面内可查看 `/legal`。
+
 ## 运行
 
 依赖：
 
 - Go 1.24+
-- ffmpeg / ffprobe 7.x（含 libx264、aac、libass）
+- ffmpeg / ffprobe 7.x（含 libx264、aac、libass）；若位于程序同目录的 `bin/ffmpeg`、`bin/ffprobe`，程序会优先使用；否则再查找 `PATH` 中的同名命令
 - 中文字体（默认查找 Noto Sans CJK，可用 `OWK_FONT_FILE` 指定）
 
+本项目不主动分发预编译发行版，请自行构建。默认构建会关闭 cgo，生成静态 Go 可执行文件：
+
 ```bash
-go run .
+CGO_ENABLED=0 go build -trimpath -o owk .
 # 或
-go build -o owk . && ./owk
+make build
+./owk
 ```
+
+也可以 `CGO_ENABLED=0 go run .`。
 
 默认启动在 `:6780`：
 
@@ -24,7 +34,7 @@ go build -o owk . && ./owk
 - 控制端：`http://<lan-ip>:6780/mobile/`（视频右上角二维码也指向这里）
 - 健康检查：`/healthz`
 
-没有构建步骤，两个前端页面与 noll-ui 样式通过 `go:embed` 嵌入二进制；片头由 ffmpeg 按歌曲与播放列表动态生成；片尾已取消。
+两个前端页面、法律页面与 noll-ui 样式通过 `go:embed` 嵌入二进制；Go 程序默认关闭 cgo 静态构建；片头由 ffmpeg 按歌曲与播放列表动态生成；片尾已取消。
 
 ### 环境变量
 
@@ -33,7 +43,7 @@ go build -o owk . && ./owk
 | `OWK_ADDR` | `:6780` | 监听地址 |
 | `OWK_PUBLIC_URL` | `http://<局域网IP>:<端口>` | 二维码里编码的对外地址；手机扫码访问用 |
 | `OWK_DATA` | `data` | 状态与媒体目录 |
-| `OWK_FFMPEG` / `OWK_FFPROBE` | `ffmpeg` / `ffprobe` | 可执行文件路径 |
+| `OWK_FFMPEG` / `OWK_FFPROBE` | 优先 `./bin/ffmpeg` / `./bin/ffprobe`，否则 `PATH` | 可执行文件路径；显式设置后不再自动查找 |
 | `OWK_FONT_FILE` | 自动探测 Noto CJK | ffmpeg drawtext 字体文件 |
 | `OWK_ASS_FONT` | `Noto Sans CJK SC` | 歌词 ASS 字体名 |
 | `OWK_WIDTH` / `OWK_HEIGHT` / `OWK_FPS` | `1280` / `720` / `30` | 成片规格（其他尺寸的 MV 会等比缩放并居中补黑边到 720p） |
@@ -129,10 +139,11 @@ sources.go     MVSource / LyricSource 接口与注册工厂（接入真实源）
 ass.go         ASS 字幕生成（左右两行、交替焦点、逐词 karaoke）
 media.go       ffmpeg 成片合成、原始 MV 缓存、二维码与任务队列
 intro_outro.go 独立片头卡片生成（歌曲名/队列前5首/二维码；片尾已取消）
+Makefile       默认 CGO_ENABLED=0 的静态构建目标
 core.go        全局状态机、控制端状态、播放控制、持久化、广播
 ws.go          WebSocket 客户端与管理
 server.go      HTTP 路由与嵌入前端
-web/           mv、mobile 页面 + noll-ui 样式
+web/           mv、mobile、legal 页面 + noll-ui 样式
 data/          运行时生成（被 .gitignore 忽略）
 ```
 
@@ -143,8 +154,15 @@ data/          运行时生成（被 .gitignore 忽略）
 - `data/media/mv/<bvid>-p<N>.mp4`：所选分P原始 MV 缓存；`comp/<id>.mp4 + <id>.json`：MV+歌词+二维码合成层缓存；`intro/<id>.mp4 + <id>.json`：独立片头缓存；`final/<id>.mp4 + <id>.json`：成片及 sidecar（歌词来源 ID、合成上下文 key（含分P）、时长），重启后已合成且当前分P/歌词来源仍匹配的成片直接复用。
 - 歌曲从播放列表移除时，如果它正在合成，会立即取消对应 ffmpeg 进程并清理该歌曲的 `final/comp/intro` 文件与临时工作目录；原始 MV 缓存保留。
 - 视频编码默认 `libx264 superfast + CRF 28`（文件体积可控），启动后首次合成前自动探测 NVENC/QSV/AMF 硬件编码器，探测失败回退软件编码；中间文件不加 `+faststart`，只在最终成片写入。
-- 重启后播放器回到 idle（播放列表和状态保留），控制端编号/Cookie 不变。
+- 每次启动都会清空播放列表（保留歌曲目录、历史、歌词选择/偏移、控制端编号/Cookie 等持久状态），播放器回到 idle。
 - 服务端无鉴权（局域网信任模型）；如需公网暴露请自行加反向代理与访问控制。
+
+## 许可证与合规
+
+- 源代码许可证：[GNU AGPL-3.0](LICENSE)；完整免责声明见 [DISCLAIMER.md](DISCLAIMER.md)，使用条款见 [EULA.md](EULA.md)，第三方声明见 [NOTICE](NOTICE)。
+- 页面内法律入口：`/legal`；MV 空闲页展示源码地址与运行时内容版权声明。
+- 本项目不主动分发预编译发行版；用户自行构建时，源代码许可按 AGPL-3.0 执行。
+- 通过 AGPL-3.0 网络交互提供源码的合规入口：https://github.com/wzmwayne/OPENwebKTV
 
 ## 说明
 

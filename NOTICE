@@ -1,0 +1,36 @@
+wzmwayne/OPENwebKTV
+Copyright (C) 2026 wzmwayne 及贡献者
+Licensed under the GNU Affero General Public License v3.0.
+
+本项目的源代码依据 AGPL-3.0 授权。完整许可证见 LICENSE 文件。
+
+直接依赖的第三方代码：
+
+- github.com/gorilla/websocket，BSD-3-Clause
+  用途：WebSocket 服务端连接。
+- github.com/skip2/go-qrcode，MIT
+  用途：生成控制端二维码。
+- noll-ui，MIT（许可证见 web/noll-ui.LICENSE）
+  用途：前端 noll-ui 样式，已拷贝其 CSS 与许可证到 web/。
+
+设计参考（请按实际代码来源核对，未在本仓库中直接复制的部分见 README 说明）：
+
+- Fuyu（TixXin/Fuyu），AGPL-3.0
+  参考：多源歌词降级、逐字歌词高亮等设计；README 说明未复制代码。
+- vidlink，AGPL-3.0
+  参考：B 站搜索、取流、WBI 签名等实现思路。
+- 其他歌词/数据来源：LRCLIB、AMLL TTML DB、酷狗、网易云音乐等，仅通过其公开或匿名接口访问，不包含其源代码。
+
+外部运行时依赖（不由本仓库分发，需用户自行安装或打包，分发时须自行核对许可证）：
+
+- FFmpeg / FFprobe（含 libx264、AAC、libass 等，许可证取决于构建参数）
+- 中文字体（默认查找系统 Noto Sans CJK；字体许可证与分发要求以字体文件为准）
+
+第三方内容声明：
+本项目运行过程中可能获取 bilibili 等平台的视频、音频、歌词等内容。
+上述内容版权归原作者或权利人所有，本项目不对外托管、分发或主张版权。
+本项目与 bilibili 等平台无官方关联。
+
+源码与联系方式：
+- https://github.com/wzmwayne/OPENwebKTV
+- https://github.com/wzmwayne/OPENwebKTV/issues

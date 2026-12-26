@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -34,16 +33,10 @@ func main() {
 		core.Close()
 	}()
 	log.Printf("[owk] 配置: %s", cfg.String())
-	log.Printf("[owk] MV 页面: http://%s/mv/", displayAddr(cfg.Addr))
+	log.Printf("[owk] FFmpeg: %s | FFprobe: %s", cfg.FFmpeg, cfg.FFprobe)
+	log.Printf("[owk] MV 页面: %s/mv/", cfg.PublicURL)
 	log.Printf("[owk] 控制端: %s/mobile/  (成片右上角二维码指向此地址)", cfg.PublicURL)
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("[owk] 服务退出: %v", err)
 	}
-}
-
-func displayAddr(addr string) string {
-	if strings.HasPrefix(addr, ":") {
-		return "127.0.0.1" + addr
-	}
-	return addr
 }
