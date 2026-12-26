@@ -36,13 +36,12 @@
   .detail-meta { font-size: var(--mdst-text-sm); margin-top: 0.25rem; }
   .preview-video { width: 100%; aspect-ratio: 16 / 9; background: #000; display: block; }
   .preview-placeholder { padding: var(--mdst-space-6) var(--mdst-space-4); text-align: center; min-height: 10rem; display: flex; align-items: center; justify-content: center; gap: var(--mdst-space-2); }
-  .lyric-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--mdst-space-2); flex-wrap: wrap; }
-  .preview-source { font-weight: 600; }
   .tag-row { display: flex; flex-wrap: wrap; gap: var(--mdst-space-1); }
-  .lyric-scroller { height: 9.5rem; overflow: hidden; padding: var(--mdst-space-3) var(--mdst-space-4); display: flex; flex-direction: column; justify-content: center; gap: 0.75rem; position: relative; }
-  .lyric-line { display: none; font-size: 1rem; line-height: 1.5; color: var(--mdst-color-muted); overflow-wrap: anywhere; }
-  .lyric-line.active { display: block; align-self: flex-start; text-align: left; color: var(--mdst-color-fg); font-size: 1.15rem; font-weight: 700; animation: lyric-in 160ms ease-out; }
-  .lyric-line.next { display: block; align-self: flex-end; text-align: right; color: var(--mdst-color-muted); font-size: 0.95rem; animation: lyric-in 160ms ease-out; }
+  .lyric-scroller { height: 10.5rem; overflow: hidden; padding: var(--mdst-space-3) var(--mdst-space-2); display: flex; flex-direction: column; justify-content: center; gap: 0.7rem; position: relative; }
+  .option-lyrics { margin-top: var(--mdst-space-3); border-top: var(--mdst-border-width) solid var(--mdst-color-border); }
+  .lyric-line { display: none; font-size: 1.1rem; line-height: 1.5; color: var(--mdst-color-muted); overflow-wrap: anywhere; }
+  .lyric-line.active { display: block; align-self: flex-start; text-align: left; color: var(--mdst-color-fg); font-size: 1.5rem; font-weight: 700; animation: lyric-in 160ms ease-out; }
+  .lyric-line.next { display: block; align-self: flex-end; text-align: right; color: var(--mdst-color-muted); font-size: 1.2rem; animation: lyric-in 160ms ease-out; }
   @keyframes lyric-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   .lyric-word { color: inherit; }
   .lyric-line.active .lyric-word { color: var(--mdst-color-muted); }
@@ -123,13 +122,6 @@
           <video id="previewVideo" class="preview-video" controls playsinline preload="metadata"></video>
           <div id="previewPlaceholder" class="preview-placeholder mdst-muted"></div>
         </div>
-        <div class="mdst-card lyric-card">
-          <div class="mdst-card__header lyric-card-head">
-            <div class="lyric-card-title"><span class="mdst-muted">歌词预览</span> <span id="previewSourceName" class="preview-source"></span></div>
-            <div id="previewSourceTags" class="tag-row"></div>
-          </div>
-          <div id="lyricScroller" class="lyric-scroller"></div>
-        </div>
         <div class="section-head">
           <h2 class="section-title">歌词来源</h2>
           <button id="autoBtn" type="button" class="mdst-button mdst-button--sm">自动选择最优</button>
@@ -195,10 +187,7 @@
   var ws = null;
   var snap = null;
   var player = null;
-  var previewKey = '';
-  var previewLines = [];
-  var lyricEls = [];
-  var activeLine = -1;
+  var optionLyrics = [];
   var previewVideoSong = '';
   var previewVideoUrl = '';
   var detailSongId = '';
@@ -338,11 +327,7 @@
     }
     previewVideoSong = '';
     previewVideoUrl = '';
-    previewKey = '';
-    previewLines = [];
-    lyricEls = [];
-    activeLine = -1;
-    $('lyricScroller').innerHTML = '';
+    optionLyrics = [];
   }
 
   function renderDetail(d) {
@@ -360,17 +345,6 @@
     $('detailMeta').textContent = d.artist + ' · MV ' + fmtTime(d.durationMs);
     renderPreviewVideo(d);
 
-    var opt = null;
-    for (var i = 0; i < d.options.length; i++) {
-      if (d.options[i].id === d.previewTrackId) { opt = d.options[i]; break; }
-    }
-    $('previewSourceName').textContent = opt ? opt.source : '—';
-    $('previewSourceTags').innerHTML = opt ? buildPreviewTags(opt) : '';
-    var key = d.songId + '|' + d.previewTrackId;
-    if (key !== previewKey) {
-      previewKey = key;
-      rebuildLyrics(opt);
-    }
     renderLyricOptions(d);
 
     var autoBtn = $('autoBtn');
@@ -380,13 +354,6 @@
     var addBtn = $('addPlaylistBtn');
     addBtn.disabled = !!d.inPlaylist;
     addBtn.textContent = d.inPlaylist ? '已在播放列表中' : '加入播放列表';
-  }
-
-  function buildPreviewTags(o) {
-    var h = '<span class="mdst-tag ' + (o.hasWord ? 'mdst-success' : 'mdst-tag--muted') + '">' + (o.hasWord ? '逐字' : '逐行') + '</span>';
-    h += '<span class="mdst-tag mdst-tag--subtle">与 MV 时差 ' + ((o.diffMs || 0) / 1000).toFixed(1) + 's</span>';
-    if (o.auto) h += '<span class="mdst-tag mdst-warning">自动最优</span>';
-    return h;
   }
 
   function renderPreviewVideo(d) {
@@ -419,19 +386,50 @@
     }
   }
 
-  function rebuildLyrics(opt) {
-    var scroller = $('lyricScroller');
-    activeLine = -1;
-    lyricEls = [];
-    if (!opt || !opt.lines || !opt.lines.length) {
-      previewLines = [];
-      scroller.innerHTML = '<div class="mdst-muted">该来源暂无歌词</div>';
-      return;
+  function tickLyrics() {
+    var video = $('previewVideo');
+    if (snap && snap.detail && optionLyrics.length && !$('detailRoot').classList.contains('hidden')) {
+      var t = (video.currentTime || 0) * 1000;
+      for (var oi = 0; oi < optionLyrics.length; oi++) {
+        var ol = optionLyrics[oi];
+        var lines = ol.lines;
+        var els = ol.els;
+        if (!lines.length || !els.length) continue;
+        var idx = -1;
+        for (var i = 0; i < lines.length; i++) {
+          if (lines[i].start <= t) idx = i;
+          else break;
+        }
+        if (idx !== ol.active) {
+          if (ol.active >= 0 && els[ol.active]) els[ol.active].classList.remove('active');
+          for (var n = 0; n < els.length; n++) els[n].classList.remove('next');
+          ol.active = idx;
+          if (idx >= 0 && els[idx]) els[idx].classList.add('active');
+          var nextIdx = idx < 0 ? 0 : idx + 1;
+          if (nextIdx >= 0 && nextIdx < els.length) els[nextIdx].classList.add('next');
+        }
+        if (idx >= 0 && els[idx]) {
+          var words = els[idx].querySelectorAll('.lyric-word');
+          for (var k = 0; k < words.length; k++) {
+            var el = words[k];
+            var st = Number(el.getAttribute('data-t'));
+            var en = Number(el.getAttribute('data-end'));
+            el.classList.toggle('sung', t >= st);
+            el.classList.toggle('current', t >= st && t < en);
+          }
+        }
+      }
     }
-    previewLines = opt.lines;
+    requestAnimationFrame(tickLyrics);
+  }
+
+  function buildLyricLinesHTML(lines) {
+    if (!lines || !lines.length) {
+      return '<div class="mdst-muted">该来源暂无歌词</div>';
+    }
     var html = '';
-    for (var i = 0; i < opt.lines.length; i++) {
-      var line = opt.lines[i];
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
       var inner = '';
       if (line.words && line.words.length) {
         for (var j = 0; j < line.words.length; j++) {
@@ -443,39 +441,7 @@
       }
       html += '<div class="lyric-line" data-i="' + i + '">' + inner + '</div>';
     }
-    scroller.innerHTML = html;
-    lyricEls = Array.prototype.slice.call(scroller.querySelectorAll('.lyric-line'));
-  }
-
-  function tickLyrics() {
-    var video = $('previewVideo');
-    if (snap && snap.detail && previewLines.length && lyricEls.length && !$('detailRoot').classList.contains('hidden')) {
-      var t = (video.currentTime || 0) * 1000;
-      var idx = -1;
-      for (var i = 0; i < previewLines.length; i++) {
-        if (previewLines[i].start <= t) idx = i;
-        else break;
-      }
-      if (idx !== activeLine) {
-        if (activeLine >= 0 && lyricEls[activeLine]) lyricEls[activeLine].classList.remove('active');
-        for (var n = 0; n < lyricEls.length; n++) lyricEls[n].classList.remove('next');
-        activeLine = idx;
-        if (idx >= 0 && lyricEls[idx]) lyricEls[idx].classList.add('active');
-        var nextIdx = idx < 0 ? 0 : idx + 1;
-        if (nextIdx >= 0 && nextIdx < lyricEls.length) lyricEls[nextIdx].classList.add('next');
-      }
-      if (idx >= 0 && lyricEls[idx]) {
-        var words = lyricEls[idx].querySelectorAll('.lyric-word');
-        for (var k = 0; k < words.length; k++) {
-          var el = words[k];
-          var st = Number(el.getAttribute('data-t'));
-          var en = Number(el.getAttribute('data-end'));
-          el.classList.toggle('sung', t >= st);
-          el.classList.toggle('current', t >= st && t < en);
-        }
-      }
-    }
-    requestAnimationFrame(tickLyrics);
+    return html;
   }
 
   function renderLyricOptions(d) {
@@ -483,7 +449,6 @@
     var html = '';
     for (var i = 0; i < d.options.length; i++) {
       var o = d.options[i];
-      var isPreview = o.id === d.previewTrackId;
       var tags = '<span class="mdst-tag ' + (o.hasWord ? 'mdst-success' : 'mdst-tag--muted') + '">' + (o.hasWord ? '逐字' : '逐行') + '</span>';
       tags += '<span class="mdst-tag mdst-tag--subtle">时差 ' + ((o.diffMs || 0) / 1000).toFixed(1) + 's</span>';
       if (o.auto) tags += '<span class="mdst-tag mdst-warning">自动最优</span>';
@@ -494,13 +459,25 @@
         '<div class="mdst-card__body">' +
           '<div class="option-head"><div class="option-source">' + esc(o.source) + '</div><div class="tag-row">' + tags + '</div></div>' +
           '<div class="option-meta mdst-muted">' + meta + '</div>' +
+          '<div class="lyric-scroller option-lyrics">' + buildLyricLinesHTML(o.lines) + '</div>' +
         '</div>' +
         '<div class="mdst-card__footer option-actions">' +
-          '<button type="button" class="mdst-button mdst-button--sm' + (isPreview ? ' mdst-button--solid' : '') + '" data-preview="' + esc(o.id) + '">' + (isPreview ? '预览中' : '预览') + '</button>' +
           '<button type="button" class="mdst-button mdst-button--sm' + (o.selected ? '' : ' mdst-button--solid') + '" data-select="' + esc(o.id) + '"' + (o.selected ? ' disabled' : '') + '>' + (o.selected ? '已选择' : '使用此歌词') + '</button>' +
         '</div></div>';
     }
     box.innerHTML = html;
+    optionLyrics = [];
+    var cards = box.querySelectorAll('.lyric-option');
+    for (var j = 0; j < d.options.length && j < cards.length; j++) {
+      var opt = d.options[j];
+      var els = cards[j].querySelectorAll('.lyric-line');
+      optionLyrics.push({
+        id: opt.id,
+        lines: opt.lines || [],
+        els: Array.prototype.slice.call(els),
+        active: -1
+      });
+    }
   }
 
   function renderPlaylist(pl) {
@@ -644,11 +621,6 @@
   });
   $('lyricOptions').addEventListener('click', function (e) {
     if (!detailSongId) return;
-    var pv = e.target.closest('[data-preview]');
-    if (pv) {
-      send({ type: 'preview_lyric', songId: detailSongId, sourceId: pv.getAttribute('data-preview') });
-      return;
-    }
     var sel = e.target.closest('[data-select]');
     if (sel) {
       send({ type: 'select_lyric', songId: detailSongId, sourceId: sel.getAttribute('data-select') });

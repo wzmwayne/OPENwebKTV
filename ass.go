@@ -13,11 +13,11 @@ func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, f
 	if fontName == "" {
 		fontName = "Noto Sans CJK SC"
 	}
-	activeSize := height / 15
+	activeSize := height / 11
 	if activeSize < 24 {
 		activeSize = 24
 	}
-	nextSize := height / 22
+	nextSize := height / 16
 	if nextSize < 18 {
 		nextSize = 18
 	}
@@ -42,8 +42,8 @@ func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, f
 	lines := presentLines(track, leadInMs)
 	leftX := width * 5 / 100
 	rightX := width - leftX
-	activeY := height * 70 / 100
-	nextY := height * 88 / 100
+	activeY := height * 72 / 100
+	nextY := height * 90 / 100
 	for i, line := range lines {
 		start := clampInt64(line.Start+shiftMs, 0, totalDurMs)
 		end := clampInt64(line.End+shiftMs, 0, totalDurMs)

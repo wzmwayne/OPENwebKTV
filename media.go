@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	_ "embed"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,12 +18,6 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 )
 
-//go:embed assets/intro.mp4
-var introAsset []byte
-
-//go:embed assets/outro.mp4
-var outroAsset []byte
-
 type RawState struct {
 	SongID string
 	Status string // processing | ready | failed
@@ -35,10 +29,18 @@ type RawState struct {
 	Rev    string
 }
 
+// ComposeContext 是合成片头/片尾所需的播放列表上下文（由 Core 按歌曲在列表中的位置计算）。
+type ComposeContext struct {
+	Key  string   // 上下文签名（用于缓存失效）
+	List []string // 列表前 5 首（从当前歌曲开始）标题
+	Next string   // 即将播放的歌曲标题；空表示无下一首
+}
+
 type FinalState struct {
 	SongID     string
 	TrackID    string
 	ComposeKey string
+	ContextKey string
 	Gen        int
 	Status     string // pending | processing | ready | failed
 	Stage      string
@@ -53,6 +55,7 @@ type finalSidecar struct {
 	SongID     string `json:"songId"`
 	TrackID    string `json:"trackId"`
 	ComposeKey string `json:"composeKey"`
+	ContextKey string `json:"contextKey"`
 	DurMs      int64  `json:"durMs"`
 	MVMs       int64  `json:"mvMs"`
 }
@@ -60,6 +63,7 @@ type finalSidecar struct {
 type Media struct {
 	cfg    Config
 	cat    *Catalog
+	mvSrc  MVSource
 	notify func(string)
 
 	mu          sync.Mutex
@@ -74,8 +78,6 @@ type Media struct {
 	assetsDir string
 	tmpDir    string
 	qrPath    string
-	introPath string
-	outroPath string
 }
 
 func NewMedia(cfg Config, cat *Catalog, notify func(string)) (*Media, error) {
@@ -93,6 +95,7 @@ func NewMedia(cfg Config, cat *Catalog, notify func(string)) (*Media, error) {
 	m := &Media{
 		cfg:         cfg,
 		cat:         cat,
+		mvSrc:       NewMVSource(cfg),
 		notify:      notify,
 		raw:         make(map[string]*RawState),
 		rawBuilding: make(map[string]chan struct{}),
@@ -104,8 +107,6 @@ func NewMedia(cfg Config, cat *Catalog, notify func(string)) (*Media, error) {
 		assetsDir:   assetsDir,
 		tmpDir:      tmpDir,
 		qrPath:      filepath.Join(assetsDir, "qr.png"),
-		introPath:   filepath.Join(assetsDir, "intro.mp4"),
-		outroPath:   filepath.Join(assetsDir, "outro.mp4"),
 	}
 	if err := m.prepareAssets(); err != nil {
 		return nil, err
@@ -121,15 +122,6 @@ func (m *Media) fire(songID string) {
 }
 
 func (m *Media) prepareAssets() error {
-	if len(introAsset) == 0 || len(outroAsset) == 0 {
-		return errors.New("内置片头片尾资源缺失，请运行 go run . -regen-assets 后重新构建")
-	}
-	if err := os.WriteFile(m.introPath, introAsset, 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(m.outroPath, outroAsset, 0o644); err != nil {
-		return err
-	}
 	png, err := qrcode.Encode(m.cfg.PublicURL+"/mobile/", qrcode.Medium, 512)
 	if err != nil {
 		return fmt.Errorf("生成控制端二维码失败: %w", err)
@@ -165,6 +157,7 @@ func (m *Media) loadExisting() {
 			SongID:     song.ID,
 			TrackID:    side.TrackID,
 			ComposeKey: side.ComposeKey,
+			ContextKey: side.ContextKey,
 			Status:     "ready",
 			Stage:      "完成",
 			Path:       finalPath,
@@ -198,8 +191,8 @@ func (m *Media) probeHasAudio(path string) bool {
 	return strings.TrimSpace(string(out)) != ""
 }
 
-func (m *Media) runFFmpeg(dir string, args ...string) error {
-	cmd := exec.Command(m.cfg.FFmpeg, args...)
+func runFFmpegCmd(cfg Config, dir string, args ...string) error {
+	cmd := exec.Command(cfg.FFmpeg, args...)
 	cmd.Dir = dir
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
@@ -212,6 +205,10 @@ func (m *Media) runFFmpeg(dir string, args ...string) error {
 		return fmt.Errorf("ffmpeg: %w: %s", err, msg)
 	}
 	return nil
+}
+
+func (m *Media) runFFmpeg(dir string, args ...string) error {
+	return runFFmpegCmd(m.cfg, dir, args...)
 }
 
 // EnsureRaw 异步生成/缓存演示 MV（原始 MV，不含歌词/二维码/片头片尾）。
@@ -284,15 +281,15 @@ func (m *Media) FinalState(songID string) FinalState {
 	return FinalState{SongID: songID}
 }
 
-// EnsureFinal 确保最终成片（片头 + MV+歌词+二维码 + 片尾）按 trackID 生成。
-func (m *Media) EnsureFinal(song *Song, trackID string) {
+// EnsureFinal 确保最终成片（动态片头 + MV+歌词+二维码 + 动态片尾）按 trackID 与播放列表上下文生成。
+func (m *Media) EnsureFinal(song *Song, trackID string, ctx ComposeContext) {
 	if song == nil || trackID == "" {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if st := m.final[song.ID]; st != nil {
-		if st.TrackID == trackID {
+		if st.TrackID == trackID && st.ContextKey == ctx.Key {
 			if st.Status == "ready" && st.ComposeKey == m.composeKey() && fileExists(st.Path) {
 				return
 			}
@@ -303,8 +300,8 @@ func (m *Media) EnsureFinal(song *Song, trackID string) {
 	}
 	m.gen[song.ID]++
 	gen := m.gen[song.ID]
-	m.final[song.ID] = &FinalState{SongID: song.ID, TrackID: trackID, Gen: gen, Status: "pending", Stage: "排队中"}
-	go m.runFinal(song, trackID, gen)
+	m.final[song.ID] = &FinalState{SongID: song.ID, TrackID: trackID, ContextKey: ctx.Key, Gen: gen, Status: "pending", Stage: "排队中"}
+	go m.runFinal(song, trackID, ctx, gen)
 }
 
 func (m *Media) stageFinal(songID string, gen int, stage string) bool {
@@ -340,7 +337,7 @@ func (m *Media) failFinal(songID string, gen int, err error) {
 	m.fire(songID)
 }
 
-func (m *Media) runFinal(song *Song, trackID string, gen int) {
+func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int) {
 	m.sem <- struct{}{}
 	defer func() { <-m.sem }()
 
@@ -382,11 +379,28 @@ func (m *Media) runFinal(song *Song, trackID string, gen int) {
 		m.failFinal(song.ID, gen, err)
 		return
 	}
+	if !m.stageFinal(song.ID, gen, "生成片头片尾") {
+		return
+	}
+	introPath := filepath.Join(workDir, "intro.mp4")
+	outroPath := filepath.Join(workDir, "outro.mp4")
+	if err := genIntroOutroCard(m.cfg, m.qrPath, workDir, introPath, m.cfg.IntroMs, "当前播放", song.Title, ctx.List); err != nil {
+		m.failFinal(song.ID, gen, err)
+		return
+	}
+	nextTitle := ctx.Next
+	if nextTitle == "" {
+		nextTitle = "无下一首"
+	}
+	if err := genIntroOutroCard(m.cfg, m.qrPath, workDir, outroPath, m.cfg.OutroMs, "即将播放", nextTitle, ctx.List); err != nil {
+		m.failFinal(song.ID, gen, err)
+		return
+	}
 	if !m.stageFinal(song.ID, gen, "拼接片头片尾") {
 		return
 	}
 	outTmp := filepath.Join(workDir, "final.mp4")
-	if err := m.concatFinal(workDir, compPath, outTmp); err != nil {
+	if err := m.concatFinal(workDir, introPath, compPath, outroPath, outTmp); err != nil {
 		m.failFinal(song.ID, gen, err)
 		return
 	}
@@ -407,7 +421,7 @@ func (m *Media) runFinal(song *Song, trackID string, gen int) {
 		m.failFinal(song.ID, gen, err)
 		return
 	}
-	side := finalSidecar{SongID: song.ID, TrackID: trackID, ComposeKey: m.composeKey(), DurMs: dur, MVMs: raw.DurMs}
+	side := finalSidecar{SongID: song.ID, TrackID: trackID, ComposeKey: m.composeKey(), ContextKey: ctx.Key, DurMs: dur, MVMs: raw.DurMs}
 	sidecarPath := filepath.Join(m.finalDir, song.ID+".json")
 	if err := writeFileAtomic(sidecarPath, mustJSON(side)); err != nil {
 		m.mu.Unlock()
@@ -419,6 +433,7 @@ func (m *Media) runFinal(song *Song, trackID string, gen int) {
 		SongID:     song.ID,
 		TrackID:    trackID,
 		ComposeKey: m.composeKey(),
+		ContextKey: ctx.Key,
 		Gen:        gen,
 		Status:     "ready",
 		Stage:      "完成",
@@ -437,51 +452,14 @@ func (m *Media) buildRawMV(song *Song) error {
 		return err
 	}
 	defer os.RemoveAll(workDir)
-	if err := os.WriteFile(filepath.Join(workDir, "title.txt"), []byte(song.Title), 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(workDir, "artist.txt"), []byte(song.Artist+" · DEMO MV"), 0o644); err != nil {
-		return err
-	}
-	durSec := fmt.Sprintf("%.3f", float64(song.DurationMs)/1000)
-	color := song.Color
-	if color == "" {
-		color = "0x1b2440"
-	}
-	freq := song.Freq
-	if freq <= 0 {
-		freq = 440
-	}
-	font := "font='Noto Sans CJK SC'"
-	if m.cfg.FontFile != "" {
-		font = "fontfile='" + m.cfg.FontFile + "'"
-	}
-	titleSize := m.cfg.Height / 10
-	artistSize := m.cfg.Height / 19
-	timeSize := m.cfg.Height / 21
-	filter := fmt.Sprintf(
-		"[0:v]drawtext=%s:textfile=title.txt:fontcolor=0xE6E6E6:fontsize=%d:x=(w-text_w)/2:y=(h-text_h)/2-%d,drawtext=%s:textfile=artist.txt:fontcolor=0x8C8C8C:fontsize=%d:x=(w-text_w)/2:y=h/2+%d,drawtext=%s:text='%%{pts\\:hms}':fontcolor=0x8C8C8C:fontsize=%d:x=%d:y=h-%d[v];[1:a]volume=0.12[a]",
-		font, titleSize, m.cfg.Height/12,
-		font, artistSize, m.cfg.Height/24,
-		font, timeSize, m.cfg.Width/26, m.cfg.Height/9,
-	)
 	outTmp := filepath.Join(workDir, "mv.mp4")
-	args := []string{
-		"-y", "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", fmt.Sprintf("color=c=%s:s=%dx%d:r=%d:d=%s", color, m.cfg.Width, m.cfg.Height, m.cfg.FPS, durSec),
-		"-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=%d:sample_rate=48000:duration=%s", freq, durSec),
-		"-filter_complex", filter,
-		"-map", "[v]", "-map", "[a]",
-		"-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p",
-		"-r", strconv.Itoa(m.cfg.FPS), "-g", "60", "-keyint_min", "30", "-sc_threshold", "0",
-		"-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-		"-t", durSec, "-movflags", "+faststart", outTmp,
-	}
-	if err := m.runFFmpeg(workDir, args...); err != nil {
+	if err := m.mvSrc.FetchMV(context.Background(), song, outTmp); err != nil {
 		return err
 	}
-	finalPath := filepath.Join(m.mvDir, song.ID+".mp4")
-	return os.Rename(outTmp, finalPath)
+	if !fileExists(outTmp) {
+		return fmt.Errorf("MV 源 %s 未产出文件", m.mvSrc.Name())
+	}
+	return os.Rename(outTmp, filepath.Join(m.mvDir, song.ID+".mp4"))
 }
 
 func (m *Media) composeMV(raw RawState, workDir, outPath string) error {
@@ -496,9 +474,9 @@ func (m *Media) composeMV(raw RawState, workDir, outPath string) error {
 		pad = 12
 	}
 	filter := fmt.Sprintf(
-		"[0:v]scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=%d[base];[base]ass=lyrics.ass[ly];[1:v]format=rgba,scale=%d:%d[q];[ly][q]overlay=W-w-%d:%d,format=yuv420p[v]",
+		"[0:v]scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=%d[base];[base]ass=lyrics.ass[ly];[1:v]format=rgba,scale=%d:%d,colorchannelmixer=aa=%s[q];[ly][q]overlay=W-w-%d:%d,format=yuv420p[v]",
 		m.cfg.Width, m.cfg.Height, m.cfg.Width, m.cfg.Height, m.cfg.FPS,
-		qrSize, qrSize, pad, pad,
+		qrSize, qrSize, qrOverlayAlpha, pad, pad,
 	)
 	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-i", raw.Path, "-i", m.qrPath}
 	if !hasAudio {
@@ -519,11 +497,11 @@ func (m *Media) composeMV(raw RawState, workDir, outPath string) error {
 	return m.runFFmpeg(workDir, args...)
 }
 
-func (m *Media) concatFinal(workDir, compPath, outPath string) error {
+func (m *Media) concatFinal(workDir, introPath, compPath, outroPath, outPath string) error {
 	var list strings.Builder
-	list.WriteString("file '" + escapeConcatPath(m.introPath) + "'\n")
+	list.WriteString("file '" + escapeConcatPath(introPath) + "'\n")
 	list.WriteString("file '" + escapeConcatPath(compPath) + "'\n")
-	list.WriteString("file '" + escapeConcatPath(m.outroPath) + "'\n")
+	list.WriteString("file '" + escapeConcatPath(outroPath) + "'\n")
 	if err := os.WriteFile(filepath.Join(workDir, "concat.txt"), []byte(list.String()), 0o644); err != nil {
 		return err
 	}
@@ -540,7 +518,7 @@ func (m *Media) concatFinal(workDir, compPath, outPath string) error {
 	fps := strconv.Itoa(m.cfg.FPS)
 	args := []string{
 		"-y", "-hide_banner", "-loglevel", "error",
-		"-i", m.introPath, "-i", compPath, "-i", m.outroPath,
+		"-i", introPath, "-i", compPath, "-i", outroPath,
 		"-filter_complex", "[0:v][0:a][1:v][1:a][2:v][2:a]concat=n=3:v=1:a=1[v][a]",
 		"-map", "[v]", "-map", "[a]",
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
@@ -552,80 +530,11 @@ func (m *Media) concatFinal(workDir, compPath, outPath string) error {
 }
 
 func (m *Media) composeKey() string {
-	return fmt.Sprintf("v2|%s|%d|%d|%d|%d|%d|%d|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.OutroMs, m.cfg.LeadInMs, m.cfg.AssFont)
+	return fmt.Sprintf("v3|%s|%d|%d|%d|%d|%d|%d|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.OutroMs, m.cfg.LeadInMs, m.cfg.AssFont, m.mvSrc.Name())
 }
 
 func (m *Media) ComposedURL(songID, rev string) string {
 	return "/media/final/" + songID + ".mp4?v=" + rev
-}
-
-// GenerateIntroOutroAssets 用 ffmpeg 重新生成内置片头片尾（go run . -regen-assets）。
-func GenerateIntroOutroAssets(cfg Config, dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if err := genCard(cfg, filepath.Join(dir, "intro.mp4"), cfg.IntroMs, "OPENwebKTV", "OwK · 家庭 K 歌系统"); err != nil {
-		return err
-	}
-	if err := genCard(cfg, filepath.Join(dir, "outro.mp4"), cfg.OutroMs, "谢谢观看", "OwK · OPENwebKTV"); err != nil {
-		return err
-	}
-	return nil
-}
-
-func genCard(cfg Config, outPath string, durMs int64, title, subtitle string) error {
-	if abs, err := filepath.Abs(outPath); err == nil {
-		outPath = abs
-	}
-	if durMs <= 0 {
-		durMs = 2000
-	}
-	workDir, err := os.MkdirTemp("", "owk-card-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(workDir)
-	if err := os.WriteFile(filepath.Join(workDir, "title.txt"), []byte(title), 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(workDir, "sub.txt"), []byte(subtitle), 0o644); err != nil {
-		return err
-	}
-	font := "font='Noto Sans CJK SC'"
-	if cfg.FontFile != "" {
-		font = "fontfile='" + cfg.FontFile + "'"
-	}
-	durSec := fmt.Sprintf("%.3f", float64(durMs)/1000)
-	fadeOutStart := float64(durMs)/1000 - 0.4
-	if fadeOutStart < 0 {
-		fadeOutStart = 0
-	}
-	filter := fmt.Sprintf(
-		"[0:v]drawtext=%s:textfile=title.txt:fontcolor=0xE6E6E6:fontsize=%d:x=(w-text_w)/2:y=(h-text_h)/2-%d,drawtext=%s:textfile=sub.txt:fontcolor=0x8C8C8C:fontsize=%d:x=(w-text_w)/2:y=h/2+%d,fade=t=in:st=0:d=0.3,fade=t=out:st=%.3f:d=0.4[v]",
-		font, cfg.Height/7, cfg.Height/13,
-		font, cfg.Height/20, cfg.Height/20,
-		fadeOutStart,
-	)
-	args := []string{
-		"-y", "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", fmt.Sprintf("color=c=0x0e0e0e:s=%dx%d:r=%d:d=%s", cfg.Width, cfg.Height, cfg.FPS, durSec),
-		"-f", "lavfi", "-i", fmt.Sprintf("anullsrc=r=48000:cl=stereo:d=%s", durSec),
-		"-filter_complex", filter,
-		"-map", "[v]", "-map", "1:a",
-		"-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
-		"-r", strconv.Itoa(cfg.FPS), "-g", "60", "-keyint_min", "30", "-sc_threshold", "0",
-		"-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-		"-t", durSec, "-movflags", "+faststart", outPath,
-	}
-	cmd := exec.Command(cfg.FFmpeg, args...)
-	cmd.Dir = workDir
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("ffmpeg 生成片头片尾失败: %w: %s", err, strings.TrimSpace(buf.String()))
-	}
-	return nil
 }
 
 func revOf(path string) string {

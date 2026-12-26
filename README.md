@@ -24,7 +24,7 @@ go build -o owk . && ./owk
 - 控制端：`http://<lan-ip>:6780/mobile/`（视频右上角二维码也指向这里）
 - 健康检查：`/healthz`
 
-没有构建步骤，两个前端页面、noll-ui 样式和片头片尾视频都通过 `go:embed` 嵌入二进制。
+没有构建步骤，两个前端页面与 noll-ui 样式通过 `go:embed` 嵌入二进制；片头片尾由 ffmpeg 按歌曲与播放列表动态生成。
 
 ### 环境变量
 
@@ -39,15 +39,8 @@ go build -o owk . && ./owk
 | `OWK_WIDTH` / `OWK_HEIGHT` / `OWK_FPS` | `1280` / `720` / `30` | 成片规格（其他尺寸的 MV 会等比缩放并居中补黑边到 720p） |
 | `OWK_INTRO_SEC` / `OWK_OUTRO_SEC` | `2` / `2` | 片头片尾时长（秒） |
 | `OWK_LEADIN_SEC` | `5` | 每首歌开头“预备唱”提示时长（秒，带逐点高亮点） |
-
-### 重新生成内置片头片尾
-
-片头片尾是内置（embedded）视频，同时提供代码用 ffmpeg 重新生成的入口，确保可复现/开源：
-
-```bash
-go run . -regen-assets   # 用 ffmpeg 重写 assets/intro.mp4 与 assets/outro.mp4
-go build -o owk .        # 重新构建以嵌入新资源
-```
+| `OWK_MV_SOURCE` | `demo` | MV 源：当前为 `demo`（占位生成）；接入真实源后在 `NewMVSource` 中注册 |
+| `OWK_LYRIC_SOURCE` | `demo` | 歌词源：当前为 `demo`（演示歌词）；接入真实源后在 `NewLyricSource` 中注册 |
 
 ## 架构
 
@@ -75,8 +68,8 @@ go build -o owk .        # 重新构建以嵌入新资源
 - 每个控制端通过独立 WebSocket 长连接（`/ws/mobile`）接收服务端下发的完整状态；**页面本身不维护应用状态机**：Tab、搜索词、结果、打开的歌曲、歌词预览选择、播放控制全部是发事件给服务端，由服务端更新状态再推送回来。
 - 三个 Tab：
   - **搜索**：搜索栏；空查询返回全部演示歌曲。**“点过”的歌曲会在匹配结果中置顶**（最近点过在前），点击置顶卡片直接加入播放队列，点“详情”进入歌曲页。
-  - **歌曲详情**：上方是 MV 预览（原始 MV，本地播放），下方是各歌词来源解析后的动态滚动歌词，逐字高亮跟随上方预览视频时间轴；可逐个来源“预览”，也可“使用此歌词”（全局生效）或“自动选择最优”。
-  - **播放列表**：展示队列、当前播放项、每首歌的预处理状态（排队中/处理中阶段/已合成/失败），可播放/移除/清空。
+  - **歌曲详情**：上方是 MV 预览（原始 MV，本地播放）；下方每个歌词来源都有独立卡片，卡片内直接显示该来源解析后的动态滚动歌词（当前句居左 + 下一句居右、逐词高亮跟随上方 MV 时间轴），所有来源同时显示便于直接对比；每张卡片可“使用此歌词”（全局生效），也可“自动选择最优”。
+  - **播放列表**：展示队列、当前播放项、每首歌的预处理状态（排队中/处理中阶段/已合成/失败），可播放/移除/清空。**当前歌曲在播放结束或被切歌（下一首/上一首/点击其他歌）时会自动从播放列表移除**（重播当前歌不移除）。
   - **控制**：当前歌曲、进度条（可拖动 seek，时间轴是包含片头片尾的成片时间轴）、上一首/播放暂停/下一首；MV 未连接或等待按键时会有提示。
 
 ### 歌词来源与自动选择
@@ -96,34 +89,39 @@ go build -o owk .        # 重新构建以嵌入新资源
 
 ### 预处理与合成
 
-- 播放列表变化时，自动预处理**前 3 首**（`ensureTopLocked`）：生成演示 MV -> 生成 ASS 歌词字幕 -> 合成（缩放居中 720p + 歌词烧录 + 右上角二维码）-> 拼接片头/片尾 -> 产出 `data/media/final/<songId>.mp4`。并发上限 2，阶段状态实时推送到控制端。
-- 打开搜索详情时按需生成原始 MV（`data/media/mv/<songId>.mp4`）作为手机端上方预览。
-- 歌词时间轴只相对 MV 片段（`offsetMs`），不加片头时长：片头是在 MV 之前通过 concat 拼接的，因此成片里歌词自动随 MV 延后。ASS 使用 `\kf` 逐词卡拉 OK 高亮。
-- **歌词版式**：成片内采用常见的左右两行排列——当前句在画面左上方（逐词卡拉 OK 高亮），下一句在右下方（灰色小字预览）；控制端详情里的歌词预览也同步为“当前句居左 + 下一句居右”的两行排列，显示分词后的逐词高亮与预备唱提示。
+- 播放列表变化时，自动预处理**前 3 首**（`ensureTopLocked`）：生成原始 MV -> 生成 ASS 歌词字幕 -> 合成（缩放居中 720p + 放大歌词烧录 + 半透明二维码）-> 动态生成片头/片尾 -> 拼接 -> 产出 `data/media/final/<songId>.mp4`。并发上限 2，阶段状态实时推送到控制端。
+- **动态片头/片尾**：各 2 秒（`OWK_INTRO_SEC` / `OWK_OUTRO_SEC`，默认 2），都由 ffmpeg 按当前歌曲与播放列表上下文生成：片头显示“当前播放”歌名 + 播放列表前 5 首；片尾显示“即将播放 <下一首>”或“无下一首”+ 播放列表前 5 首；两者右上角都带半透明二维码（透明度 0.6）。播放列表上下文（从前歌曲开始的前 5 首 + 下一首）会进入成片缓存键，变化时自动重合成；正常顺序播放时前一首先移除不会使下一首已预合成的上下文失效。
+- 打开搜索详情时按需生成原始 MV（`data/media/mv/<songId>.mp4`）作为手机端上方预览（原始 MV 不经过任何成片合成、无片头片尾/歌词/二维码）。
+- 歌词时间轴只相对 MV 片段（`offsetMs`），不加片头时长：片头是在 MV 之前通过 concat 拼接的，因此成片里歌词自动随 MV 延后。ASS 使用 `\kf` 逐词卡拉 OK 高亮，歌词字号已放大（当前句约 65px@720p）。
+- **歌词版式**：成片内采用常见的左右两行排列——当前句在画面左上方（放大的逐词卡拉 OK 高亮），下一句在右下方（灰色预览）；控制端详情中每个歌词来源卡片内也用同样的左右两行排列同步预览。
 - 成片时长约 `片头 + MV + 片尾`；播放位置、seek 均为成片时间轴。
-- 二维码内容为 `OWK_PUBLIC_URL + "/mobile/"`，在启动时生成并烧录进每个成片，修改 `OWK_PUBLIC_URL` 后需要重新合成（删除 `data/media/final` 或重启服务/触发重合成）。
+- 二维码内容为 `OWK_PUBLIC_URL + "/mobile/"`，在启动时生成并烧录进片头、片尾与 MV 画面，均带 0.6 透明度；修改 `OWK_PUBLIC_URL` 后需要重新合成（删除 `data/media/final` 或重启服务/触发重合成）。
 
 ## 目录结构
 
 ```
-main.go        启动入口、-regen-assets
+main.go        启动入口
 config.go      配置与环境变量
-model.go       Word / LyricLine / LyricTrack / Song、歌词排序与对齐
-catalog.go     演示歌曲、歌词源、搜索
-ass.go         ASS 字幕生成（逐字 karaoke）
-media.go       ffmpeg：演示 MV、成片合成、片头片尾生成、二维码
+model.go       Word / LyricLine / LyricTrack / Song、歌词排序/对齐/预备唱
+segment.go     自动分词（词典 + DP）
+catalog.go     歌曲目录、搜索、演示歌词生成
+sources.go     MVSource / LyricSource 接口与注册工厂（接入真实源）
+demo_mv.go     演示 MV 源（ffmpeg 占位视频）
+demo_lyrics.go 演示歌词源
+ass.go         ASS 字幕生成（左右两行、逐词 karaoke、预备唱）
+media.go       ffmpeg 成片合成、原始 MV 缓存、二维码与任务队列
+intro_outro.go 动态片头/片尾卡片生成（歌曲名/队列前5首/二维码）
 core.go        全局状态机、控制端状态、播放控制、持久化、广播
 ws.go          WebSocket 客户端与管理
 server.go      HTTP 路由与嵌入前端
 web/           mv、mobile 页面 + noll-ui 样式
-assets/        内置 intro.mp4 / outro.mp4（可用 -regen-assets 重生成）
 data/          运行时生成（被 .gitignore 忽略）
 ```
 
 ## 数据与持久化
 
 - `data/state.json`：控制端 Cookie->编号、播放列表、每首歌的歌词选择、点过历史（置顶用）。
-- `data/media/mv/<id>.mp4`：原始演示 MV 缓存；`final/<id>.mp4 + <id>.json`：成片及 sidecar（歌词来源 ID、时长），重启后已合成且歌词来源仍匹配的成片直接复用。
+- `data/media/mv/<id>.mp4`：原始演示 MV 缓存；`final/<id>.mp4 + <id>.json`：成片及 sidecar（歌词来源 ID、合成上下文 key、时长），重启后已合成且歌词来源仍匹配的成片直接复用。
 - 重启后播放器回到 idle（播放列表和状态保留），控制端编号/Cookie 不变。
 - 服务端无鉴权（局域网信任模型）；如需公网暴露请自行加反向代理与访问控制。
 
@@ -131,4 +129,21 @@ data/          运行时生成（被 .gitignore 忽略）
 
 - 前端风格使用 [noll-ui](https://wzml.us.ci/noll-ui/)（类前缀 `mdst-`），已拷贝其 `dist/noll-ui.min.css` 与许可证到 `web/`；页面仅使用少量自己的布局 CSS。
 - 依赖：`github.com/gorilla/websocket`、`github.com/skip2/go-qrcode`。本机环境通过 `127.0.0.1:6767` 代理 + `GOPROXY=https://goproxy.cn` 拉取（CERNET/教育镜像未提供可用 Go proxy）。
-- 后续接入真实数据时的建议接入点：`catalog.go` 替换为真实搜索/歌词来源，`media.go` 替换演示 MV 生成与下载逻辑；状态机、合成管线、协议与控制端渲染可复用。
+- 后续接入真实数据的建议接入点：实现 `MVSource` / `LyricSource`（见 `sources.go`），在 `NewMVSource` / `NewLyricSource` 中按 `OWK_MV_SOURCE` / `OWK_LYRIC_SOURCE` 注册，再把真实搜索接到 `catalog.go`；状态机、合成管线、协议与控制端渲染可复用。
+
+### 接入 MV 源 / 歌词源
+
+```go
+type MVSource interface {
+    Name() string
+    FetchMV(ctx context.Context, song *Song, outPath string) error
+}
+type LyricSource interface {
+    Name() string
+    FetchLyrics(ctx context.Context, song *Song) ([]LyricTrack, error)
+}
+```
+
+- `MVSource.FetchMV`：把歌曲原始 MV（不含歌词/二维码/片头片尾）写入 `outPath`，媒体模块负责缓存与后续合成。当前 `demo` 用 ffmpeg 生成彩屏+音调占位 MV。
+- `LyricSource.FetchLyrics`：返回该歌曲的全部候选歌词来源（含逐行/逐字时间轴、偏移）；缺失逐字时由 `SegmentText` 自动分词并分配时长，排序/自动选择/全局选择逻辑不变。
+- 注册位置：`NewMVSource(cfg)` / `NewLyricSource(cfg)`（`sources.go`）；环境变量 `OWK_MV_SOURCE`、`OWK_LYRIC_SOURCE` 选择具体源（未知值回退 `demo`）。

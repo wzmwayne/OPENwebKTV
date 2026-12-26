@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -176,7 +177,7 @@ func NewCore(cfg Config) (*Core, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
 		return nil, err
 	}
-	cat := NewCatalog()
+	cat := NewCatalogWithSource(NewLyricSource(cfg))
 	c := &Core{
 		cfg:       cfg,
 		cat:       cat,
@@ -388,6 +389,50 @@ func (c *Core) desiredTrackIDLocked(song *Song) string {
 	return tr.ID
 }
 
+// composeContextAtLocked 计算播放列表第 idx 位的片头/片尾上下文：
+// 列表前 5 首从该歌曲开始（含当前歌曲及其后最多 4 首），下一首为其后一首（无则为空）。
+func (c *Core) composeContextAtLocked(idx int) ComposeContext {
+	if idx < 0 || idx >= len(c.playlist) {
+		return ComposeContext{Key: "none|"}
+	}
+	titles := make([]string, 0, 5)
+	ids := make([]string, 0, 5)
+	for j := idx; j < len(c.playlist) && len(titles) < 5; j++ {
+		s := c.cat.Get(c.playlist[j])
+		if s == nil {
+			continue
+		}
+		ids = append(ids, s.ID)
+		titles = append(titles, s.Title)
+	}
+	next := ""
+	if idx+1 < len(c.playlist) {
+		if s := c.cat.Get(c.playlist[idx+1]); s != nil {
+			next = s.Title
+		}
+	}
+	return ComposeContext{
+		Key:  "idx:" + strings.Join(ids, ",") + "|next:" + next,
+		List: titles,
+		Next: next,
+	}
+}
+
+func (c *Core) composeContextForSongLocked(songID string) ComposeContext {
+	for i, id := range c.playlist {
+		if id == songID {
+			return c.composeContextAtLocked(i)
+		}
+	}
+	titles := make([]string, 0, 5)
+	for i := 0; i < len(c.playlist) && len(titles) < 5; i++ {
+		if s := c.cat.Get(c.playlist[i]); s != nil {
+			titles = append(titles, s.Title)
+		}
+	}
+	return ComposeContext{Key: "none|" + songID, List: titles, Next: ""}
+}
+
 func (c *Core) ensureFinalForSongLocked(song *Song) {
 	if song == nil {
 		return
@@ -396,7 +441,22 @@ func (c *Core) ensureFinalForSongLocked(song *Song) {
 	if tid == "" {
 		return
 	}
-	c.media.EnsureFinal(song, tid)
+	c.media.EnsureFinal(song, tid, c.composeContextForSongLocked(song.ID))
+}
+
+func (c *Core) ensureFinalAtLocked(idx int) {
+	if idx < 0 || idx >= len(c.playlist) {
+		return
+	}
+	song := c.cat.Get(c.playlist[idx])
+	if song == nil {
+		return
+	}
+	tid := c.desiredTrackIDLocked(song)
+	if tid == "" {
+		return
+	}
+	c.media.EnsureFinal(song, tid, c.composeContextAtLocked(idx))
 }
 
 func (c *Core) ensureTopLocked() {
@@ -405,7 +465,7 @@ func (c *Core) ensureTopLocked() {
 		n = 3
 	}
 	for i := 0; i < n; i++ {
-		c.ensureFinalForSongLocked(c.cat.Get(c.playlist[i]))
+		c.ensureFinalAtLocked(i)
 	}
 }
 
@@ -448,9 +508,10 @@ func (c *Core) playlistViewLocked() []PlaylistView {
 			continue
 		}
 		desired := c.desiredTrackIDLocked(song)
+		ctx := c.composeContextAtLocked(i)
 		fs := c.media.FinalState(id)
 		status, stage, errStr, finalDur := "pending", "排队中", "", int64(0)
-		if fs.TrackID == desired && desired != "" {
+		if fs.TrackID == desired && desired != "" && fs.ContextKey == ctx.Key {
 			switch fs.Status {
 			case "ready":
 				status, stage, finalDur = "ready", "完成", fs.DurMs
@@ -671,14 +732,17 @@ func (c *Core) selectIndexLocked(idx int) {
 	c.loadedURL = ""
 	c.loadedRev = ""
 	c.loadedSong = ""
-	c.ensureFinalForSongLocked(song)
+	ctx := c.composeContextAtLocked(idx)
 	desired := c.desiredTrackIDLocked(song)
+	if desired != "" {
+		c.media.EnsureFinal(song, desired, ctx)
+	}
 	fs := c.media.FinalState(song.ID)
-	if fs.TrackID == desired && fs.Status == "ready" && fs.Rev != "" {
+	if fs.TrackID == desired && fs.ContextKey == ctx.Key && fs.Status == "ready" && fs.Rev != "" {
 		c.activateReadyLocked(song, fs, 0, true)
 		return
 	}
-	if fs.TrackID == desired && fs.Status == "failed" {
+	if fs.TrackID == desired && fs.ContextKey == ctx.Key && fs.Status == "failed" {
 		c.status = "error"
 		c.loadErr = fs.Error
 	}
@@ -719,6 +783,21 @@ func (c *Core) resumeLocked() {
 	c.broadcastPlayerLocked()
 }
 
+// removeCurrentForSwitchLocked 当前歌被切走/播完时从播放列表移除。
+// 返回移除后应播放的下一首索引；若当前之后已无歌曲返回 -1（由调用方决定停止）。
+func (c *Core) removeCurrentForSwitchLocked() int {
+	if c.curIdx < 0 || c.curIdx >= len(c.playlist) {
+		return -1
+	}
+	idx := c.curIdx
+	c.playlist = append(c.playlist[:idx], c.playlist[idx+1:]...)
+	c.curIdx = -1
+	if idx >= len(c.playlist) {
+		return -1
+	}
+	return idx
+}
+
 func (c *Core) nextLocked() {
 	if len(c.playlist) == 0 {
 		return
@@ -727,22 +806,38 @@ func (c *Core) nextLocked() {
 		c.selectIndexLocked(0)
 		return
 	}
-	if c.curIdx+1 < len(c.playlist) {
-		c.selectIndexLocked(c.curIdx + 1)
+	nextIdx := c.removeCurrentForSwitchLocked()
+	c.saveLocked()
+	c.ensureTopLocked()
+	if nextIdx < 0 {
+		c.stopLocked()
+		c.broadcastAllLocked()
 		return
 	}
-	c.stopLocked()
+	c.selectIndexLocked(nextIdx)
+	c.broadcastAllLocked()
 }
 
 func (c *Core) prevLocked() {
 	if len(c.playlist) == 0 {
 		return
 	}
-	if c.curIdx > 0 {
-		c.selectIndexLocked(c.curIdx - 1)
+	if c.curIdx < 0 {
+		c.selectIndexLocked(0)
 		return
 	}
-	c.selectIndexLocked(0)
+	if c.curIdx == 0 {
+		// 没有上一首：重播当前，不移除当前歌
+		c.selectIndexLocked(0)
+		return
+	}
+	idx := c.curIdx
+	c.playlist = append(c.playlist[:idx], c.playlist[idx+1:]...)
+	c.curIdx = -1
+	c.saveLocked()
+	c.ensureTopLocked()
+	c.selectIndexLocked(idx - 1)
+	c.broadcastAllLocked()
 }
 
 func (c *Core) notifyMedia(songID string) {
@@ -752,8 +847,9 @@ func (c *Core) notifyMedia(songID string) {
 		song := c.cat.Get(songID)
 		if song != nil {
 			desired := c.desiredTrackIDLocked(song)
+			ctx := c.composeContextAtLocked(c.curIdx)
 			fs := c.media.FinalState(songID)
-			if fs.TrackID == desired {
+			if fs.TrackID == desired && fs.ContextKey == ctx.Key {
 				switch fs.Status {
 				case "ready":
 					if c.status == "preparing" {
@@ -844,11 +940,16 @@ func (c *Core) HandleMVEnded() {
 	if c.curIdx < 0 {
 		return
 	}
-	if c.curIdx+1 < len(c.playlist) {
-		c.selectIndexLocked(c.curIdx + 1)
+	nextIdx := c.removeCurrentForSwitchLocked()
+	c.saveLocked()
+	c.ensureTopLocked()
+	if nextIdx < 0 {
+		c.stopLocked()
+		c.broadcastAllLocked()
 		return
 	}
-	c.stopLocked()
+	c.selectIndexLocked(nextIdx)
+	c.broadcastAllLocked()
 }
 
 func (c *Core) HandleMVError(msg string) {
@@ -921,12 +1022,33 @@ func (c *Core) HandleCtlMsg(ctl *Ctl, m ctlMsg) {
 			c.sendNoticeLocked(ctl, "播放列表索引无效", "error")
 			return
 		}
-		c.selectIndexLocked(*m.Index)
+		c.playIndexLocked(*m.Index)
 	case "player":
 		c.handlePlayerActionLocked(ctl, m.Action, m.PositionMs)
 	default:
 		c.sendNoticeLocked(ctl, "未知操作: "+m.Type, "error")
 	}
+}
+
+// playIndexLocked 切换到指定歌曲：若已有当前歌且不是同一首，先按“切歌”移除当前歌。
+func (c *Core) playIndexLocked(idx int) {
+	if idx < 0 || idx >= len(c.playlist) {
+		return
+	}
+	if c.curIdx < 0 || idx == c.curIdx {
+		c.selectIndexLocked(idx)
+		return
+	}
+	old := c.curIdx
+	c.playlist = append(c.playlist[:old], c.playlist[old+1:]...)
+	if idx > old {
+		idx--
+	}
+	c.curIdx = -1
+	c.saveLocked()
+	c.ensureTopLocked()
+	c.selectIndexLocked(idx)
+	c.broadcastAllLocked()
 }
 
 func (c *Core) handleSelectLyricLocked(ctl *Ctl, songID, sourceID string) {
@@ -992,12 +1114,13 @@ func (c *Core) handleRemovePlaylistLocked(ctl *Ctl, idx int) {
 	if len(c.playlist) == 0 {
 		c.stopLocked()
 	} else if wasCurrent {
-		newIdx := idx
-		if newIdx >= len(c.playlist) {
-			newIdx = len(c.playlist) - 1
+		if idx >= len(c.playlist) {
+			c.curIdx = -1
+			c.stopLocked()
+		} else {
+			c.curIdx = -1
+			c.selectIndexLocked(idx)
 		}
-		c.curIdx = -1
-		c.selectIndexLocked(newIdx)
 	} else if c.curIdx > idx {
 		c.curIdx--
 	}

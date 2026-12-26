@@ -206,6 +206,32 @@ func TestRelativeDataDirBecomesAbsolute(t *testing.T) {
 	}
 }
 
+func TestComposeContext(t *testing.T) {
+	cfg := testConfig(t)
+	core, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.mu.Lock()
+	core.playlist = []string{"demo-01", "demo-02", "demo-03"}
+	c0 := core.composeContextAtLocked(0)
+	c1 := core.composeContextAtLocked(1)
+	c2 := core.composeContextAtLocked(2)
+	core.mu.Unlock()
+	if len(c0.List) != 3 || c0.List[0] != "星海漫游" || c0.List[1] != "夏夜微风" || c0.Next != "夏夜微风" {
+		t.Fatalf("context 0 bad: %+v", c0)
+	}
+	if len(c1.List) != 2 || c1.List[0] != "夏夜微风" || c1.Next != "霓虹街角" {
+		t.Fatalf("context 1 bad: %+v", c1)
+	}
+	if c2.Next != "" || len(c2.List) != 1 {
+		t.Fatalf("context 2 bad: %+v", c2)
+	}
+	if c0.Key == c1.Key {
+		t.Fatalf("different positions should have different context keys: %q", c0.Key)
+	}
+}
+
 func TestControllerIdentityPersistence(t *testing.T) {
 	cfg := testConfig(t)
 	core, err := NewCore(cfg)

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"log"
 	"strings"
 )
 
@@ -18,10 +20,22 @@ type Catalog struct {
 }
 
 func NewCatalog() *Catalog {
+	return NewCatalogWithSource(demoLyricSource{})
+}
+
+// NewCatalogWithSource 构建歌曲目录并从歌词源拉取候选歌词（演示源 / 后续真实源）。
+func NewCatalogWithSource(src LyricSource) *Catalog {
 	songs := buildDemoSongs()
 	byID := make(map[string]*Song, len(songs))
 	for _, s := range songs {
 		byID[s.ID] = s
+		if src != nil && len(s.Lyrics) == 0 {
+			if tracks, err := src.FetchLyrics(context.Background(), s); err != nil {
+				log.Printf("[owk] 歌词源 %s 获取 %s 失败: %v", src.Name(), s.ID, err)
+			} else if len(tracks) > 0 {
+				s.Lyrics = tracks
+			}
+		}
 	}
 	return &Catalog{songs: songs, byID: byID}
 }
@@ -145,7 +159,6 @@ func buildDemoSongs() []*Song {
 			Color:      seed.Color,
 			Freq:       seed.Freq,
 		}
-		s.Lyrics = buildDemoLyrics(s, seed.Lyrics)
 		out = append(out, s)
 	}
 	return out

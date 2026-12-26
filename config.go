@@ -9,19 +9,21 @@ import (
 )
 
 type Config struct {
-	Addr      string
-	PublicURL string
-	DataDir   string
-	FFmpeg    string
-	FFprobe   string
-	FontFile  string
-	AssFont   string
-	Width     int
-	Height    int
-	FPS       int
-	IntroMs   int64
-	OutroMs   int64
-	LeadInMs  int64
+	Addr        string
+	PublicURL   string
+	DataDir     string
+	FFmpeg      string
+	FFprobe     string
+	FontFile    string
+	AssFont     string
+	Width       int
+	Height      int
+	FPS         int
+	IntroMs     int64
+	OutroMs     int64
+	LeadInMs    int64
+	MVSource    string
+	LyricSource string
 }
 
 func LoadConfig() Config {
@@ -32,19 +34,21 @@ func LoadConfig() Config {
 		public = defaultPublicURL(addr)
 	}
 	cfg := Config{
-		Addr:      addr,
-		PublicURL: public,
-		DataDir:   dataDir,
-		FFmpeg:    envOr("OWK_FFMPEG", "ffmpeg"),
-		FFprobe:   envOr("OWK_FFPROBE", "ffprobe"),
-		FontFile:  os.Getenv("OWK_FONT_FILE"),
-		AssFont:   envOr("OWK_ASS_FONT", "Noto Sans CJK SC"),
-		Width:     envInt("OWK_WIDTH", 1280),
-		Height:    envInt("OWK_HEIGHT", 720),
-		FPS:       envInt("OWK_FPS", 30),
-		IntroMs:   int64(envFloat("OWK_INTRO_SEC", 2.0) * 1000),
-		OutroMs:   int64(envFloat("OWK_OUTRO_SEC", 2.0) * 1000),
-		LeadInMs:  int64(envFloat("OWK_LEADIN_SEC", 5.0) * 1000),
+		Addr:        addr,
+		PublicURL:   public,
+		DataDir:     dataDir,
+		FFmpeg:      envOr("OWK_FFMPEG", "ffmpeg"),
+		FFprobe:     envOr("OWK_FFPROBE", "ffprobe"),
+		FontFile:    os.Getenv("OWK_FONT_FILE"),
+		AssFont:     envOr("OWK_ASS_FONT", "Noto Sans CJK SC"),
+		Width:       envInt("OWK_WIDTH", 1280),
+		Height:      envInt("OWK_HEIGHT", 720),
+		FPS:         envInt("OWK_FPS", 30),
+		IntroMs:     int64(envFloat("OWK_INTRO_SEC", 2.0) * 1000),
+		OutroMs:     int64(envFloat("OWK_OUTRO_SEC", 2.0) * 1000),
+		LeadInMs:    int64(envFloat("OWK_LEADIN_SEC", 5.0) * 1000),
+		MVSource:    envOr("OWK_MV_SOURCE", "demo"),
+		LyricSource: envOr("OWK_LYRIC_SOURCE", "demo"),
 	}
 	if cfg.FontFile == "" {
 		cfg.FontFile = detectFontFile()
@@ -153,6 +157,6 @@ func (c Config) Dirs() (mvDir, finalDir, assetsDir, tmpDir string) {
 }
 
 func (c Config) String() string {
-	return fmt.Sprintf("addr=%s public=%s data=%s media=%dx%d@%d intro=%dms leadin=%dms outro=%dms",
-		c.Addr, c.PublicURL, c.DataDir, c.Width, c.Height, c.FPS, c.IntroMs, c.LeadInMs, c.OutroMs)
+	return fmt.Sprintf("addr=%s public=%s data=%s media=%dx%d@%d intro=%dms leadin=%dms outro=%dms mvSource=%s lyricSource=%s",
+		c.Addr, c.PublicURL, c.DataDir, c.Width, c.Height, c.FPS, c.IntroMs, c.LeadInMs, c.OutroMs, c.MVSource, c.LyricSource)
 }
