@@ -2,7 +2,7 @@
 
 基于 Go 的局域网 KTV 系统重构骨架：服务端统一编排播放状态，并提前把 **片头 + MV + 逐字歌词 + 二维码 + 片尾** 合成成一个完整 MP4，MV 端只负责播放这个视频。
 
-> 当前阶段：搜索与 MV 已接入 B 站免登录接口（参考 vidlink：非签名搜索/取流，失败回退 WBI 签名；MV 限 720P 及以下、H.264 优先）；歌词源暂为 demo（真实视频暂无歌词，成片按无歌词合成）。
+> 当前阶段：搜索与 MV 已接入 B 站免登录接口（参考 vidlink：非签名搜索/取流，失败回退 WBI 签名；MV 限 720P 及以下、H.264 优先）；歌词以**网易云音乐**为主力（YRC 逐字优先，LRC 逐行兜底），按 B 站 BV 号落盘缓存（`data/lyrics/<bvid>.json`）。
 
 ## 运行
 
@@ -41,7 +41,7 @@ go build -o owk . && ./owk
 | `OWK_LEADIN_SEC` | `5` | 每首歌开头“预备唱”提示时长（秒，带逐点高亮点） |
 | `OWK_MV_SOURCE` | `bilibili` | MV 源：`bilibili` = B 站免登录 720P 解析（DASH 选择 ≤720P、H.264 优先，非签名接口失败回退 WBI）；`demo` = ffmpeg 占位视频 |
 | `OWK_SEARCH_SOURCE` | 随 MV 源 | 搜索源：`bilibili`（B 站搜索接口，非签名失败回退 WBI）或 `demo`；未设置时 MV 源为 demo 则 demo，否则 bilibili |
-| `OWK_LYRIC_SOURCE` | `demo` | 歌词源：当前只有 `demo`（仅对演示曲库生成歌词；真实 B 站视频暂无歌词，成片按无歌词合成）。Fuyu 歌词实现已克隆到 `~/date/Fuyu` 供后续探索，尚未接入 |
+| `OWK_LYRIC_SOURCE` | `netease` | 歌词源：`netease`（默认，演示曲库仍用 demo 词；真实 B 站歌曲按 BV 缓存后查网易云 YRC/LRC）、`demo`、`none` |
 
 ## 架构
 
@@ -93,7 +93,9 @@ go build -o owk . && ./owk
 - 播放列表变化时，自动预处理**前 3 首**（`ensureTopLocked`）：生成原始 MV -> 生成 ASS 歌词字幕 -> 合成（缩放居中 720p + 放大歌词烧录 + 半透明二维码）-> 动态生成片头/片尾 -> 拼接 -> 产出 `data/media/final/<songId>.mp4`。并发上限 2，阶段状态实时推送到控制端。
 - **动态片头/片尾**：各 2 秒（`OWK_INTRO_SEC` / `OWK_OUTRO_SEC`，默认 2），都由 ffmpeg 按当前歌曲与播放列表上下文生成：片头显示“当前播放”歌名 + 播放列表前 5 首；片尾显示“即将播放 <下一首>”或“无下一首”+ 播放列表前 5 首；两者右上角都带半透明二维码（透明度 0.6）。播放列表上下文（从前歌曲开始的前 5 首 + 下一首）会进入成片缓存键，变化时自动重合成；正常顺序播放时前一首先移除不会使下一首已预合成的上下文失效。
 - 打开搜索详情时按需获取原始 MV（`data/media/mv/<songId>.mp4`）作为手机端上方预览（不经过任何成片合成、无片头片尾/歌词/二维码）：demo 歌曲用 ffmpeg 占位生成，B 站歌曲（bvid）走免登录 720P 解析下载并 ffmpeg 混流音视频。
-- 真实 B 站歌曲暂无歌词源时使用内部哨兵 `__none__` 合成：MV 正常烧录二维码/片头片尾，但不烧录歌词、不显示预备唱；后续接入歌词源后会自动走正常逐词流程。
+- 真实 B 站歌曲在详情打开/加入队列/起播时异步获取歌词（网易云为主力），播放列表预处理会等歌词获取完成后再合成；若最终无歌词（未匹配/失败/纯音乐），使用内部哨兵 `__none__` 合成：MV 正常烧录二维码/片头片尾，但不烧录歌词、不显示预备唱。
+- **网易云歌词**（[lyrics_netease.go](/home/wayne/date/OPENwebKTV/lyrics_netease.go)）：从 B 站标题提取歌名/歌手（`《歌名》- 歌手` 等；无书名号时用标题包含匹配 + 时长匹配），过滤翻唱/伴奏/Live/Remix 等版本与作词作曲等制作信息行，支持 YRC 逐字 + LRC 逐行两种来源同时入候选（逐字优先）；API 为 `music.163.com/api/cloudsearch/pc`（回退 `api/search/get/web`）与 `api/song/lyric/v1`（回退 `api/song/lyric`），仅需 Referer 无需登录。
+- **歌词缓存（按 BV 号）**：`data/lyrics/<bvid>.json` 保存该 B 站视频的清理后元信息、所有候选 `LyricTrack`、各来源状态与过期时间（命中 7 天、未命中 12 小时、全部失败 10 分钟；版本升级自动失效），同一 BV 并发请求合并；重启/重下同一 BV 视频直接复用缓存。
 - 歌词时间轴只相对 MV 片段（`offsetMs`），不加片头时长：片头是在 MV 之前通过 concat 拼接的，因此成片里歌词自动随 MV 延后。ASS 使用 `\kf` 逐词卡拉 OK 高亮，歌词字号已放大（当前句约 65px@720p）。
 - **歌词版式**：成片内采用常见的左右两行排列——当前句在画面左上方（放大的逐词卡拉 OK 高亮），下一句在右下方（灰色预览）；控制端详情中每个歌词来源卡片内也用同样的左右两行排列同步预览。
 - 成片时长约 `片头 + MV + 片尾`；播放位置、seek 均为成片时间轴。
@@ -105,6 +107,8 @@ go build -o owk . && ./owk
 main.go        启动入口
 config.go      配置与环境变量
 bilibili.go    B 站免登录搜索 + 720P 取流（view/playurl/WBI，参考 vidlink）
+lyrics_netease.go 网易云歌词来源（搜索匹配 + YRC/LRC 解析）
+lyrics_cache.go   按 B 站 BV 号的歌词磁盘缓存与来源聚合
 model.go       Word / LyricLine / LyricTrack / Song、歌词排序/对齐/预备唱
 segment.go     自动分词（词典 + DP）
 catalog.go     歌曲目录、搜索、演示歌词生成
@@ -124,6 +128,7 @@ data/          运行时生成（被 .gitignore 忽略）
 ## 数据与持久化
 
 - `data/state.json`：控制端 Cookie->编号、播放列表、每首歌的歌词选择、点过历史（置顶用）、引用的真实歌曲元信息（B 站 bvid 的标题/UP 主/时长等，重启后播放列表仍可解析）。
+- `data/lyrics/<bvid>.json`：按 BV 号缓存的歌词候选与来源状态（网易云等）。
 - `data/media/mv/<id>.mp4`：原始演示 MV 缓存；`final/<id>.mp4 + <id>.json`：成片及 sidecar（歌词来源 ID、合成上下文 key、时长），重启后已合成且歌词来源仍匹配的成片直接复用。
 - 重启后播放器回到 idle（播放列表和状态保留），控制端编号/Cookie 不变。
 - 服务端无鉴权（局域网信任模型）；如需公网暴露请自行加反向代理与访问控制。
@@ -155,4 +160,11 @@ type LyricSource interface {
   - MV：`x/web-interface/view` 取 cid → `x/player/playurl?qn=64&fnval=4048&try_look=1`（非签名，失败回退 WBI）；从 DASH 中只选 `高度 ≤720P` 的视频流（同高度 H.264 优先、再按码率），选最佳音频，下载后 ffmpeg `-c copy` 混流为 MP4；未配置任何 Cookie；
   - WBI 密钥来自 `x/web-interface/nav`（匿名也可获取 `wbi_img`），带 6 小时内存缓存；
   - 搜索/原始 MV 结果按歌曲 `Source` 字段路由，旧 demo 歌曲与 B 站歌曲可在同一列表共存。
-- **Fuyu 歌词探索结论（尚未接入）**：已在 `~/date/Fuyu` 克隆；其歌词核心在 `src/desktop/tauri/crates/fuyu-kernel/src/lyrics`（约 4k 行 Rust）与 `src/fuyu/plugins/lyrics`，支持本地 `.lrc`/`.ttml`、酷狗缓存、LRCLIB/网易云/QQ/酷狗/Apple Music 等来源，含 QRC/KRC 加密解码、逐字时间轴、翻译、繁简匹配与 2000 条缓存（未命中缓存 24h）。后续可按本项目的 `LyricSource` 接口适配。
+- **其他可用逐字/逐行源（调研，尚未接入）**：
+  - QQ 音乐 QRC（匿名可用，需专用 3DES 解密，逐字）；
+  - 酷狗 KRC（匿名接口 `lyrics.kugou.com/search` + `/download`，XOR+zlib 解密，逐字）；
+  - AMLL TTML DB（GitHub `amll-dev/amll-ttml-db`，按网易云/QQ 等平台 ID 取 TTML，逐字，有社区镜像）；
+  - LRCLIB（开放 API，行级 `syncedLyrics`；新 v1 记录带 `lyricsfile` YAML 与 `hasWordSync` 时含逐字）；
+  - Apple Music 逐字（私有接口，需开发者+用户令牌，不建议接入）；汽水音乐（无稳定公开接口）；
+  - 可参考的开源聚合实现：`stephen-zeng/LrcAPI-Go`、`0x535a/LrcAPI`、`WXRIW/Lyricify-Lyrics-Helper`、LDDC。
+  - Fuyu（`~/date/Fuyu`）的歌词核心在 `src/desktop/tauri/crates/fuyu-kernel/src/lyrics` 与 `src/fuyu/plugins/lyrics`，仅作参考未复制代码（其许可证为 AGPL-3.0）。

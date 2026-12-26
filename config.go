@@ -58,7 +58,7 @@ func LoadConfig() Config {
 		OutroMs:      int64(envFloat("OWK_OUTRO_SEC", 2.0) * 1000),
 		LeadInMs:     int64(envFloat("OWK_LEADIN_SEC", 5.0) * 1000),
 		MVSource:     mvSource,
-		LyricSource:  envOr("OWK_LYRIC_SOURCE", "demo"),
+		LyricSource:  envOr("OWK_LYRIC_SOURCE", "netease"),
 		SearchSource: searchSource,
 	}
 	if cfg.FontFile == "" {

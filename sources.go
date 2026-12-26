@@ -98,12 +98,24 @@ func NewMVSource(cfg Config) MVSource {
 	}
 }
 
+type noLyricSource struct{}
+
+func (noLyricSource) Name() string { return "none" }
+
+func (noLyricSource) FetchLyrics(ctx context.Context, song *Song) ([]LyricTrack, error) {
+	return nil, nil
+}
+
 func NewLyricSource(cfg Config) LyricSource {
 	switch strings.ToLower(strings.TrimSpace(cfg.LyricSource)) {
-	case "", "demo":
+	case "demo":
 		return demoLyricSource{}
+	case "none", "off":
+		return noLyricSource{}
+	case "", "netease":
+		return newCachedNeteaseLyricSource(cfg)
 	default:
-		log.Printf("[owk] 未知歌词源 %q，回退 demo", cfg.LyricSource)
-		return demoLyricSource{}
+		log.Printf("[owk] 未知歌词源 %q，回退 netease", cfg.LyricSource)
+		return newCachedNeteaseLyricSource(cfg)
 	}
 }

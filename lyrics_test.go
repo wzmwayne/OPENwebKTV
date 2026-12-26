@@ -1,0 +1,158 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestParseYRC(t *testing.T) {
+	yrc := "{\"t\":0,\"c\":[{\"tx\":\"作词: \"}]}\n[17518,1500](17518,300,0)Oh (17818,400,0)I (18218,800,0)believe\n[20000,500]\n"
+	lines := parseYRC(yrc)
+	if len(lines) != 1 {
+		t.Fatalf("yrc lines = %d, want 1: %+v", len(lines), lines)
+	}
+	l := lines[0]
+	if l.Start != 17518 || l.End != 19018 || l.Text != "Oh I believe" || len(l.Words) != 3 {
+		t.Fatalf("bad yrc line: %+v", l)
+	}
+	if l.Words[0].T != 17518 || l.Words[0].D != 300 || l.Words[2].T != 18218 || l.Words[2].D != 800 {
+		t.Fatalf("bad yrc words: %+v", l.Words)
+	}
+}
+
+func TestParseNetEaseLRC(t *testing.T) {
+	lrc := "{\"t\":0,\"c\":[{\"tx\":\"作词: \"}]}\n[00:00.00] 作词 : 林秋离\n[00:37.010] 风到这里就是粘\n[00:40.534] 粘住过客的思念\n[00:44.795]\n"
+	lines := parseLRC(lrc)
+	if len(lines) != 2 {
+		t.Fatalf("lrc lines = %d, want 2: %+v", len(lines), lines)
+	}
+	if lines[0].Start != 37010 || lines[0].End != 40534 || lines[0].Text != "风到这里就是粘" {
+		t.Fatalf("bad lrc line 0: %+v", lines[0])
+	}
+	if lines[1].Start != 40534 || lines[1].Text != "粘住过客的思念" {
+		t.Fatalf("bad lrc line 1: %+v", lines[1])
+	}
+}
+
+func TestNeteaseQueryExtraction(t *testing.T) {
+	song := &Song{
+		Title:      "【Hi-Res无损音质】｜《发如雪》- 周杰伦 -‘你发如雪 纷飞了眼泪 我等待苍老了谁’",
+		Artist:     "VV音乐局",
+		DurationMs: 300000,
+		Source:     "bilibili",
+	}
+	q, keywords := buildNeteaseQuery(song)
+	if q.title != "发如雪" || q.artist != "周杰伦" {
+		t.Fatalf("query meta = %+v", q)
+	}
+	foundKeyword := false
+	for _, k := range keywords {
+		if k == "发如雪 周杰伦" {
+			foundKeyword = true
+		}
+	}
+	if !foundKeyword {
+		t.Fatalf("keywords missing title+artist: %v", keywords)
+	}
+	q2, keywords2 := buildNeteaseQuery(&Song{Title: "孤勇者 陈奕迅", Artist: "某UP", DurationMs: 250000, Source: "bilibili"})
+	if q2.title == "" || len(keywords2) == 0 {
+		t.Fatalf("plain title query failed: %+v %v", q2, keywords2)
+	}
+}
+
+func TestNeRankSongs(t *testing.T) {
+	q := neQueryMeta{
+		rawTitle: "【Hi-Res无损音质】｜《发如雪》- 周杰伦 -‘你发如雪’",
+		title:    "发如雪",
+		artist:   "周杰伦",
+	}
+	songs := []neSong{
+		{ID: 1, Name: "发如雪", Ar: []neArtist{{Name: "Choiyl"}}, Dt: 240048},
+		{ID: 2, Name: "发如雪 (钢琴版)", Ar: []neArtist{{Name: "贵族音乐"}}, Dt: 225414},
+		{ID: 3, Name: "发如雪", Ar: []neArtist{{Name: "周杰伦"}}, Dt: 239000},
+	}
+	ranked := neRankSongs(songs, q, 240000)
+	if len(ranked) == 0 || ranked[0].song.ID != 3 {
+		t.Fatalf("ranked = %+v, want original Jay Chou first", ranked)
+	}
+
+	// 无书名号：候选歌名出现在 B 站标题中，艺人也在标题里时优先
+	q2 := neQueryMeta{rawTitle: "孤勇者 陈奕迅", title: "孤勇者陈奕迅"}
+	songs2 := []neSong{
+		{ID: 11, Name: "孤勇者", Ar: []neArtist{{Name: "某人"}}, Dt: 250000},
+		{ID: 12, Name: "孤勇者 (Live)", Ar: []neArtist{{Name: "陈奕迅"}}, Dt: 250000},
+		{ID: 13, Name: "孤勇者", Ar: []neArtist{{Name: "陈奕迅"}}, Dt: 250000},
+	}
+	ranked2 := neRankSongs(songs2, q2, 250000)
+	if len(ranked2) == 0 || ranked2[0].song.ID != 13 {
+		t.Fatalf("ranked2 = %+v, want Eason original", ranked2)
+	}
+}
+
+type mockLyricProvider struct {
+	calls  int
+	tracks []LyricTrack
+	err    error
+}
+
+func (m *mockLyricProvider) Name() string { return "mock" }
+
+func (m *mockLyricProvider) Fetch(ctx context.Context, song *Song) ([]LyricTrack, error) {
+	m.calls++
+	if m.err != nil {
+		return nil, m.err
+	}
+	return cloneLyricTracks(m.tracks), nil
+}
+
+func TestLyricCacheByBVID(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Unix(1000, 0)
+	p := &mockLyricProvider{tracks: []LyricTrack{{
+		ID: "netease-yrc", Source: "网易云音乐 · 逐字", Kind: "word",
+		Lines: []LyricLine{{Start: 1000, End: 2000, Text: "测试", Words: []Word{{T: 1000, D: 1000, Text: "测试"}}}},
+	}}}
+	s := &cachedLyricSource{dir: dir, providers: []lyricProvider{p}, now: func() time.Time { return now }}
+	song := &Song{ID: "BV1cacheTest", Title: "测试歌", Artist: "UP", DurationMs: 2000, Source: "bilibili"}
+	got, err := s.FetchLyrics(context.Background(), song)
+	if err != nil || len(got) != 1 || got[0].ID != "netease-yrc" {
+		t.Fatalf("first fetch = %+v err=%v", got, err)
+	}
+	path := lyricCachePath(dir, song.ID)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("cache file not created at %s: %v", path, err)
+	}
+	b, _ := os.ReadFile(path)
+	var c lyricCacheFile
+	if err := json.Unmarshal(b, &c); err != nil || c.BVID != song.ID || len(c.Tracks) != 1 || c.Version != lyricCacheVersion {
+		t.Fatalf("bad cache file: %+v err=%v", c, err)
+	}
+	if _, err := s.FetchLyrics(context.Background(), song); err != nil {
+		t.Fatal(err)
+	}
+	if p.calls != 1 {
+		t.Fatalf("cache hit should not re-fetch, calls=%d", p.calls)
+	}
+	now = now.Add(lyricCacheFoundTTL + time.Hour)
+	if _, err := s.FetchLyrics(context.Background(), song); err != nil {
+		t.Fatal(err)
+	}
+	if p.calls != 2 {
+		t.Fatalf("expired cache should re-fetch, calls=%d", p.calls)
+	}
+}
+
+func TestNeteaseCreditFilter(t *testing.T) {
+	if !isNeteaseCreditLine("词版权管理方：北京梦织音传媒有限公司") {
+		t.Fatal("credit line with 版权 should be filtered")
+	}
+	if !isNeteaseCreditLine("作词 : 卡夫") {
+		t.Fatal("作词 line should be filtered")
+	}
+	if isNeteaseCreditLine("风到这里就是粘") {
+		t.Fatal("normal lyric should not be filtered")
+	}
+}

@@ -462,7 +462,11 @@
   function renderLyricOptions(d) {
     var box = $('lyricOptions');
     if (!d.options || !d.options.length) {
-      box.innerHTML = '<div class="empty-state mdst-muted">暂无可用歌词来源（歌词源待接入）</div>';
+      var msg = '暂无可用歌词来源';
+      if (d.lyricStatus === 'loading' || d.lyricStatus === 'idle') msg = '歌词获取中…';
+      else if (d.lyricStatus === 'error') msg = '歌词获取失败（将按无歌词播放）';
+      else if (d.lyricStatus === 'empty') msg = '未找到匹配歌词（将按无歌词播放）';
+      box.innerHTML = '<div class="empty-state mdst-muted">' + msg + '</div>';
       optionLyrics = [];
       return;
     }
