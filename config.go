@@ -21,10 +21,11 @@ type Config struct {
 	FPS       int
 	IntroMs   int64
 	OutroMs   int64
+	LeadInMs  int64
 }
 
 func LoadConfig() Config {
-	addr := envOr("OWK_ADDR", ":8080")
+	addr := envOr("OWK_ADDR", ":6780")
 	dataDir := envOr("OWK_DATA", "data")
 	public := strings.TrimRight(os.Getenv("OWK_PUBLIC_URL"), "/")
 	if public == "" {
@@ -43,6 +44,7 @@ func LoadConfig() Config {
 		FPS:       envInt("OWK_FPS", 30),
 		IntroMs:   int64(envFloat("OWK_INTRO_SEC", 2.0) * 1000),
 		OutroMs:   int64(envFloat("OWK_OUTRO_SEC", 2.0) * 1000),
+		LeadInMs:  int64(envFloat("OWK_LEADIN_SEC", 5.0) * 1000),
 	}
 	if cfg.FontFile == "" {
 		cfg.FontFile = detectFontFile()
@@ -93,7 +95,7 @@ func detectFontFile() string {
 }
 
 func defaultPublicURL(addr string) string {
-	port := "8080"
+	port := "6780"
 	if _, p, err := net.SplitHostPort(addr); err == nil && p != "" {
 		port = p
 	} else if i := strings.LastIndex(addr, ":"); i >= 0 && i+1 < len(addr) {
@@ -151,6 +153,6 @@ func (c Config) Dirs() (mvDir, finalDir, assetsDir, tmpDir string) {
 }
 
 func (c Config) String() string {
-	return fmt.Sprintf("addr=%s public=%s data=%s media=%dx%d@%d intro=%dms outro=%dms",
-		c.Addr, c.PublicURL, c.DataDir, c.Width, c.Height, c.FPS, c.IntroMs, c.OutroMs)
+	return fmt.Sprintf("addr=%s public=%s data=%s media=%dx%d@%d intro=%dms leadin=%dms outro=%dms",
+		c.Addr, c.PublicURL, c.DataDir, c.Width, c.Height, c.FPS, c.IntroMs, c.LeadInMs, c.OutroMs)
 }

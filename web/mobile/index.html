@@ -39,9 +39,11 @@
   .lyric-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--mdst-space-2); flex-wrap: wrap; }
   .preview-source { font-weight: 600; }
   .tag-row { display: flex; flex-wrap: wrap; gap: var(--mdst-space-1); }
-  .lyric-scroller { height: 11.5rem; overflow-y: auto; overflow-x: hidden; padding: var(--mdst-space-3) var(--mdst-space-4); display: flex; flex-direction: column; gap: var(--mdst-space-2); position: relative; scrollbar-width: thin; }
-  .lyric-line { font-size: 1rem; line-height: 1.55; color: var(--mdst-color-muted); transition: color 0.12s linear, transform 0.12s linear; transform-origin: left center; }
-  .lyric-line.active { color: var(--mdst-color-fg); font-weight: 700; transform: scale(1.06); }
+  .lyric-scroller { height: 9.5rem; overflow: hidden; padding: var(--mdst-space-3) var(--mdst-space-4); display: flex; flex-direction: column; justify-content: center; gap: 0.75rem; position: relative; }
+  .lyric-line { display: none; font-size: 1rem; line-height: 1.5; color: var(--mdst-color-muted); overflow-wrap: anywhere; }
+  .lyric-line.active { display: block; align-self: flex-start; text-align: left; color: var(--mdst-color-fg); font-size: 1.15rem; font-weight: 700; animation: lyric-in 160ms ease-out; }
+  .lyric-line.next { display: block; align-self: flex-end; text-align: right; color: var(--mdst-color-muted); font-size: 0.95rem; animation: lyric-in 160ms ease-out; }
+  @keyframes lyric-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   .lyric-word { color: inherit; }
   .lyric-line.active .lyric-word { color: var(--mdst-color-muted); }
   .lyric-line.active .lyric-word.sung { color: var(--mdst-color-fg); }
@@ -445,14 +447,6 @@
     lyricEls = Array.prototype.slice.call(scroller.querySelectorAll('.lyric-line'));
   }
 
-  function scrollLineIntoView(el) {
-    var scroller = $('lyricScroller');
-    var sRect = scroller.getBoundingClientRect();
-    var r = el.getBoundingClientRect();
-    var top = scroller.scrollTop + (r.top - sRect.top) - scroller.clientHeight / 2 + r.height / 2;
-    scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-  }
-
   function tickLyrics() {
     var video = $('previewVideo');
     if (snap && snap.detail && previewLines.length && lyricEls.length && !$('detailRoot').classList.contains('hidden')) {
@@ -464,11 +458,11 @@
       }
       if (idx !== activeLine) {
         if (activeLine >= 0 && lyricEls[activeLine]) lyricEls[activeLine].classList.remove('active');
+        for (var n = 0; n < lyricEls.length; n++) lyricEls[n].classList.remove('next');
         activeLine = idx;
-        if (idx >= 0 && lyricEls[idx]) {
-          lyricEls[idx].classList.add('active');
-          scrollLineIntoView(lyricEls[idx]);
-        }
+        if (idx >= 0 && lyricEls[idx]) lyricEls[idx].classList.add('active');
+        var nextIdx = idx < 0 ? 0 : idx + 1;
+        if (nextIdx >= 0 && nextIdx < lyricEls.length) lyricEls[nextIdx].classList.add('next');
       }
       if (idx >= 0 && lyricEls[idx]) {
         var words = lyricEls[idx].querySelectorAll('.lyric-word');

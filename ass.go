@@ -5,11 +5,21 @@ import (
 	"strings"
 )
 
-// buildASS 生成烧录进 MV 片段的 ASS 字幕（逐字 karaoke 或行级）。
-// shiftMs 为额外时间平移（通常为 0；片头由 concat 拼在 MV 前面，不需要加片头时长）。
-func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, fontName string) string {
+// buildASS 生成烧录进 MV 片段的 ASS 字幕。
+// 版式：常见的左右两行排列 —— 当前句在左上（逐词 karaoke 高亮），下一句在右下（灰色预览）。
+// leadInMs > 0 时，开头插入“预备唱”提示（带 5 个逐点高亮的点）。
+// shiftMs 为额外时间平移（通常为 0）；OffsetMs 已在 presentLines 中应用。
+func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, fontName string, leadInMs int64) string {
 	if fontName == "" {
 		fontName = "Noto Sans CJK SC"
+	}
+	activeSize := height / 15
+	if activeSize < 24 {
+		activeSize = 24
+	}
+	nextSize := height / 22
+	if nextSize < 18 {
+		nextSize = 18
 	}
 	var b strings.Builder
 	b.WriteString("[Script Info]\n")
@@ -20,34 +30,37 @@ func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, f
 	b.WriteString("YCbCr Matrix: TV.601\n\n")
 	b.WriteString("[V4+ Styles]\n")
 	b.WriteString("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
-	fontSize := height / 14
-	if fontSize < 24 {
-		fontSize = 24
-	}
-	b.WriteString(fmt.Sprintf("Style: Lyric,%s,%d,&H0076F1FF,&H80FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,3,1,2,%d,%d,%d,1\n\n",
-		fontName, fontSize, width/20, width/20, height/10))
+	b.WriteString(fmt.Sprintf("Style: Lyric,%s,%d,&H0076F1FF,&H80FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,3,1,1,0,0,0,1\n",
+		fontName, activeSize))
+	b.WriteString(fmt.Sprintf("Style: Next,%s,%d,&H00B8B8B8,&H00B8B8B8,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,3,0,0,0,1\n\n",
+		fontName, nextSize))
 	b.WriteString("[Events]\n")
 	b.WriteString("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
 	if track == nil {
 		return b.String()
 	}
-	shift := shiftMs + track.OffsetMs
-	for _, line := range track.Lines {
-		start := clampInt64(line.Start+shift, 0, totalDurMs)
-		end := clampInt64(line.End+shift, 0, totalDurMs)
+	lines := presentLines(track, leadInMs)
+	leftX := width * 5 / 100
+	rightX := width - leftX
+	activeY := height * 70 / 100
+	nextY := height * 88 / 100
+	for i, line := range lines {
+		start := clampInt64(line.Start+shiftMs, 0, totalDurMs)
+		end := clampInt64(line.End+shiftMs, 0, totalDurMs)
 		if end <= start {
 			continue
 		}
-		var text string
+		eventEnd := end
+		var activeText string
 		if len(line.Words) > 0 {
-			first := line.Words[0].T + shift
+			first := line.Words[0].T + shiftMs
 			if first < start {
 				first = start
 			}
 			cursor := first
 			var tb strings.Builder
 			for _, w := range line.Words {
-				ws := w.T + shift
+				ws := w.T + shiftMs
 				we := ws + w.D
 				if ws < cursor {
 					ws = cursor
@@ -66,15 +79,31 @@ func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, f
 				tb.WriteString(fmt.Sprintf("{\\kf%d}%s", d, assEscape(w.Text)))
 				cursor = we
 			}
-			end = clampInt64(maxInt64(end, cursor), 0, totalDurMs)
-			if end <= start {
-				continue
+			eventEnd = clampInt64(maxInt64(end, cursor), 0, totalDurMs)
+			if eventEnd <= start {
+				eventEnd = start + 10
 			}
-			text = tb.String()
+			activeText = tb.String()
 		} else {
-			text = fmt.Sprintf("{\\fad(120,120)}%s", assEscape(line.Text))
+			activeText = fmt.Sprintf("{\\fad(120,120)}%s", assEscape(line.Text))
 		}
-		b.WriteString(fmt.Sprintf("Dialogue: 0,%s,%s,Lyric,,0,0,0,,%s\n", assTime(start), assTime(end), text))
+		b.WriteString(fmt.Sprintf("Dialogue: 0,%s,%s,Lyric,,0,0,0,,{\\an1\\pos(%d,%d)}%s\n",
+			assTime(start), assTime(eventEnd), leftX, activeY, activeText))
+		if i+1 < len(lines) {
+			next := lines[i+1]
+			nt := strings.TrimSpace(next.Text)
+			if nt == "" && len(next.Words) > 0 {
+				var sb strings.Builder
+				for _, w := range next.Words {
+					sb.WriteString(w.Text)
+				}
+				nt = strings.TrimSpace(sb.String())
+			}
+			if nt != "" {
+				b.WriteString(fmt.Sprintf("Dialogue: 0,%s,%s,Next,,0,0,0,,{\\an3\\pos(%d,%d)\\fad(120,120)}%s\n",
+					assTime(start), assTime(eventEnd), rightX, nextY, assEscape(nt)))
+			}
+		}
 	}
 	return b.String()
 }

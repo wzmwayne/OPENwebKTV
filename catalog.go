@@ -157,9 +157,10 @@ func buildDemoSongs() []*Song {
 //   - 逐字 + 带偏移，结束时间比 MV 早 3 秒（用来演示时间差排序）
 func buildDemoLyrics(song *Song, texts []string) []LyricTrack {
 	d := song.DurationMs
-	wordBase := makeDemoLines(texts, 1200, d, true)
-	lineBase := makeDemoLines(texts, 1200, d, false)
-	shifted := makeDemoLines(texts, 1200, d-4200, true)
+	const leadInMs int64 = 5000
+	wordBase := makeDemoLines(texts, leadInMs, d, true)
+	lineBase := makeDemoLines(texts, leadInMs, d, false)
+	shifted := makeDemoLines(texts, leadInMs, d-4200, true)
 	return []LyricTrack{
 		{ID: "src-a-word", Source: "歌词来源 A · 逐字", Kind: "word", OffsetMs: 0, Lines: wordBase},
 		{ID: "src-b-line", Source: "歌词来源 B · 逐行", Kind: "line", OffsetMs: 0, Lines: lineBase},
@@ -189,20 +190,33 @@ func makeDemoLines(texts []string, start, totalEnd int64, withWords bool) []Lyri
 		}
 		line := LyricLine{Start: ls, End: le, Text: text}
 		if withWords {
-			runes := []rune(text)
-			if len(runes) > 0 {
-				per := (contentEnd - ls) / int64(len(runes))
-				if per < 20 {
-					per = 20
+			tokens := SegmentText(text)
+			totalRunes := int64(len([]rune(text)))
+			if totalRunes < 1 {
+				totalRunes = 1
+			}
+			avail := contentEnd - ls
+			if avail < 50 {
+				avail = 50
+			}
+			cursor := ls
+			for j, tok := range tokens {
+				runes := int64(len([]rune(tok)))
+				if runes < 1 {
+					runes = 1
 				}
-				for j, r := range runes {
-					t := ls + int64(j)*per
-					if t > contentEnd {
-						t = contentEnd
-					}
-					line.Words = append(line.Words, Word{T: t, D: per, Text: string(r)})
+				dur := int64(float64(avail)*float64(runes)/float64(totalRunes) + 0.5)
+				if j == len(tokens)-1 {
+					dur = contentEnd - cursor
 				}
-				last := &line.Words[len(line.Words)-1]
+				if dur < 20 {
+					dur = 20
+				}
+				line.Words = append(line.Words, Word{T: cursor, D: dur, Text: tok})
+				cursor += dur
+			}
+			if n := len(line.Words); n > 0 {
+				last := &line.Words[n-1]
 				if contentEnd > last.T {
 					last.D = contentEnd - last.T
 				} else {

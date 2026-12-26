@@ -496,7 +496,7 @@ func (c *Core) detailViewLocked(ctl *Ctl) *DetailView {
 			DiffMs:   r.DiffMs,
 			EndMs:    r.EndMs,
 			Rank:     r.Rank,
-			Lines:    r.Track.AlignedLines(),
+			Lines:    presentLines(r.Track, c.cfg.LeadInMs),
 			Auto:     r.Rank == 1,
 			Selected: r.Track.ID == selectedID,
 		})

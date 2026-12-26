@@ -364,7 +364,7 @@ func (m *Media) runFinal(song *Song, trackID string, gen int) {
 	}
 	defer os.RemoveAll(workDir)
 	// 歌词烧录在 MV 片段上（片头由 concat 拼在前面），所以时间轴只有 track.OffsetMs，不加片头时长。
-	ass := buildASS(track, 0, raw.DurMs, m.cfg.Width, m.cfg.Height, m.cfg.AssFont)
+	ass := buildASS(track, 0, raw.DurMs, m.cfg.Width, m.cfg.Height, m.cfg.AssFont, m.cfg.LeadInMs)
 	if err := os.WriteFile(filepath.Join(workDir, "lyrics.ass"), []byte(ass), 0o644); err != nil {
 		m.failFinal(song.ID, gen, err)
 		return
@@ -547,7 +547,7 @@ func (m *Media) concatFinal(workDir, compPath, outPath string) error {
 }
 
 func (m *Media) composeKey() string {
-	return fmt.Sprintf("v1|%s|%d|%d|%d|%d|%d|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.OutroMs, m.cfg.AssFont)
+	return fmt.Sprintf("v2|%s|%d|%d|%d|%d|%d|%d|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.OutroMs, m.cfg.LeadInMs, m.cfg.AssFont)
 }
 
 func (m *Media) ComposedURL(songID, rev string) string {
