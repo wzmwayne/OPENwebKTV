@@ -549,3 +549,22 @@ func TestRefreshLyricsClearsCardsAndCache(t *testing.T) {
 	}
 	core.mu.Unlock()
 }
+
+func TestBuildASSKeepsLineInGap(t *testing.T) {
+	tr := &LyricTrack{ID: "gap", Kind: "line", Lines: []LyricLine{
+		{Start: 1000, End: 2000, Text: "第一句"},
+		{Start: 3000, End: 4000, Text: "第二句"},
+	}}
+	ass := buildASS(tr, 0, 6000, 1280, 720, "")
+	if !strings.Contains(ass, "0:00:01.00,0:00:02.00,Lyric") {
+		t.Fatalf("active interval missing: %s", ass)
+	}
+	// 第一句唱完后（2s-3s 空隙）用暗色保持显示，不应为空
+	if !strings.Contains(ass, "0:00:02.00,0:00:03.00,Next,,0,0,0,,{\\fs130\\an1\\pos(40,345)\\fad(80,80)}第一句") {
+		t.Fatalf("gap hold line missing: %s", ass)
+	}
+	// 第二句唱完后保持到结尾
+	if !strings.Contains(ass, "0:00:04.00,0:00:06.00,Next") {
+		t.Fatalf("last line hold missing: %s", ass)
+	}
+}

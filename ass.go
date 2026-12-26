@@ -197,16 +197,38 @@ func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, f
 		} else {
 			activeText = fmt.Sprintf("{\\fad(100,100)}%s", assWrapPlain(line.Text, unitsPerLine))
 		}
+		// 保持显示到下一句开始（最后一句保持到视频结束）；这句唱完后只取消高亮，不清空两行。
+		pairEnd := totalDurMs
+		if i+1 < len(lines) {
+			if ns := clampInt64(lines[i+1].Start+shiftMs, 0, totalDurMs); ns > start {
+				pairEnd = ns
+			}
+		}
+		highlightEnd := eventEnd
+		if highlightEnd > pairEnd {
+			highlightEnd = pairEnd
+		}
+		if highlightEnd <= start {
+			continue
+		}
 		prefix := fmt.Sprintf("{\\fs%d%s}", fontSize, focusPos)
 		b.WriteString(fmt.Sprintf("Dialogue: 0,%s,%s,Lyric,,0,0,0,,%s%s\n",
-			assTime(start), assTime(eventEnd), prefix, activeText))
+			assTime(start), assTime(highlightEnd), prefix, activeText))
 
 		if i+1 < len(lines) {
 			nt := assNextText(lines[i+1])
-			if nt != "" {
+			if nt != "" && pairEnd > start {
 				nextPrefix := fmt.Sprintf("{\\fs%d%s\\fad(120,120)}", fontSize, nextPos)
 				b.WriteString(fmt.Sprintf("Dialogue: 0,%s,%s,Next,,0,0,0,,%s%s\n",
-					assTime(start), assTime(eventEnd), nextPrefix, assWrapPlain(nt, unitsPerLine)))
+					assTime(start), assTime(pairEnd), nextPrefix, assWrapPlain(nt, unitsPerLine)))
+			}
+		}
+		// 高亮结束后：保持焦点行可见（变暗、无逐字高亮），直到下一句开始
+		if pairEnd > highlightEnd {
+			if ht := assNextText(line); ht != "" {
+				holdPrefix := fmt.Sprintf("{\\fs%d%s\\fad(80,80)}", fontSize, focusPos)
+				b.WriteString(fmt.Sprintf("Dialogue: 0,%s,%s,Next,,0,0,0,,%s%s\n",
+					assTime(highlightEnd), assTime(pairEnd), holdPrefix, assWrapPlain(ht, unitsPerLine)))
 			}
 		}
 	}
