@@ -99,6 +99,14 @@ type finalCancelEntry struct {
 	cancel context.CancelFunc
 }
 
+type finalJob struct {
+	song       *Song
+	trackID    string
+	composeCtx ComposeContext
+	gen        int
+	jobCtx     context.Context
+}
+
 type Media struct {
 	cfg    Config
 	cat    *Catalog
@@ -115,7 +123,9 @@ type Media struct {
 	comp            map[string]*CompState
 	intro           map[string]*IntroState
 	finalCancel     map[string]finalCancelEntry
-	sem             chan struct{}
+	finalQueue      []finalJob
+	finalWake       chan struct{}
+	finalWorkerOnce sync.Once
 	encoderOnce     sync.Once
 	encoder         encoderSelection
 
@@ -156,7 +166,7 @@ func NewMedia(cfg Config, cat *Catalog, notify func(string)) (*Media, error) {
 		comp:            make(map[string]*CompState),
 		intro:           make(map[string]*IntroState),
 		finalCancel:     make(map[string]finalCancelEntry),
-		sem:             make(chan struct{}, 1),
+		finalWake:       make(chan struct{}, 1),
 		mvDir:           mvDir,
 		finalDir:        finalDir,
 		compDir:         compDir,
@@ -428,8 +438,34 @@ func (m *Media) EnsureFinal(song *Song, trackID string, ctx ComposeContext) {
 	jobCtx, cancel := context.WithCancel(context.Background())
 	m.finalCancel[song.ID] = finalCancelEntry{gen: gen, cancel: cancel}
 	m.final[song.ID] = &FinalState{SongID: song.ID, TrackID: trackID, ContextKey: ctx.Key, Gen: gen, Status: "pending", Stage: "排队中", Progress: 0}
+	if m.finalWake == nil {
+		m.finalWake = make(chan struct{}, 1)
+	}
+	m.finalQueue = append(m.finalQueue, finalJob{song: song, trackID: trackID, composeCtx: ctx, gen: gen, jobCtx: jobCtx})
+	m.finalWorkerOnce.Do(func() { go m.finalWorker() })
+	select {
+	case m.finalWake <- struct{}{}:
+	default:
+	}
 	m.mu.Unlock()
-	go m.runFinal(song, trackID, ctx, gen, jobCtx)
+}
+
+// finalWorker 按 EnsureFinal 的入队顺序串行执行成片任务。
+// 之前直接启动多个 goroutine 抢一个通道，后入队的歌曲可能先拿到工作槽，
+// 导致播放列表中靠前的歌曲一直显示“排队中”。
+func (m *Media) finalWorker() {
+	for {
+		m.mu.Lock()
+		if len(m.finalQueue) == 0 {
+			m.mu.Unlock()
+			<-m.finalWake
+			continue
+		}
+		job := m.finalQueue[0]
+		m.finalQueue = m.finalQueue[1:]
+		m.mu.Unlock()
+		m.runFinal(job.song, job.trackID, job.composeCtx, job.gen, job.jobCtx)
+	}
 }
 
 // InvalidateFinal 使某个歌曲当前成片状态失效并立即结束正在进行的合成进程。
@@ -682,15 +718,6 @@ func (m *Media) ensureIntroCache(jobCtx context.Context, song *Song, ctx Compose
 }
 
 func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int, jobCtx context.Context) {
-	select {
-	case m.sem <- struct{}{}:
-	case <-jobCtx.Done():
-		return
-	}
-	defer func() { <-m.sem }()
-	if jobCtx.Err() != nil {
-		return
-	}
 	defer func() {
 		m.mu.Lock()
 		if ent, ok := m.finalCancel[song.ID]; ok && ent.gen == gen {
@@ -699,6 +726,9 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 		}
 		m.mu.Unlock()
 	}()
+	if jobCtx.Err() != nil {
+		return
+	}
 	if !m.stageFinalProgress(song.ID, gen, "元数据准备", 0) {
 		return
 	}
@@ -939,7 +969,7 @@ func (m *Media) concatFinal(jobCtx context.Context, workDir, introPath, compPath
 func (m *Media) QRPath() string { return m.qrPath }
 
 func (m *Media) composeKey() string {
-	return fmt.Sprintf("v10|%s|%d|%d|%d|%d|%s|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.AssFont, m.mvSrc.Name(), m.cfg.VideoEncoder)
+	return fmt.Sprintf("v11|%s|%d|%d|%d|%d|%s|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.AssFont, m.mvSrc.Name(), m.cfg.VideoEncoder)
 }
 
 func (m *Media) ComposedURL(songID, rev string) string {

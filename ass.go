@@ -36,6 +36,25 @@ func assNextText(line LyricLine) string {
 	return nt
 }
 
+// assWrapWordText 仅对带逐字时间轴的行按词边界换行；逐行歌词不自动拆行。
+func assWrapWordText(line LyricLine, maxUnits float64) string {
+	if len(line.Words) == 0 {
+		return assEscape(assNextText(line))
+	}
+	var b strings.Builder
+	curUnits := 0.0
+	for _, w := range line.Words {
+		wUnits := assTextUnits(w.Text)
+		if curUnits > 0 && curUnits+wUnits > maxUnits {
+			b.WriteString("\\N")
+			curUnits = 0
+		}
+		b.WriteString(assEscape(w.Text))
+		curUnits += wUnits
+	}
+	return b.String()
+}
+
 // assWrapPlain 按估算宽度换行（插入 ASS 的 \N），单元格字体大小已知时保证同字号。
 func assWrapPlain(text string, maxUnits float64) string {
 	if maxUnits <= 0 {
@@ -107,39 +126,95 @@ func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, f
 		if end <= start {
 			continue
 		}
-		// 焦点行与下一句共用同一字号：默认 2 倍大小，超长句对按两行能放下缩小字号
-		pairUnits := assLineUnits(line)
+		// 焦点行与下一句共用同一字号。
+		// 逐字歌词允许按词边界自动换行；非逐字歌词不自动换行，通过缩小字号让整句尽量放在一行。
+		lineHasWords := len(line.Words) > 0
+		var nextLine *LyricLine
 		if i+1 < len(lines) {
-			if u := assLineUnits(lines[i+1]); u > pairUnits {
+			nextLine = &lines[i+1]
+		}
+		nextHasWords := nextLine != nil && len(nextLine.Words) > 0
+		wordWrap := lineHasWords || nextHasWords
+		pairUnits := assLineUnits(line)
+		if nextLine != nil {
+			if u := assLineUnits(*nextLine); u > pairUnits {
 				pairUnits = u
 			}
 		}
 		fontSize := baseSize
 		baseMaxUnits := availWidth / float64(baseSize)
-		if pairUnits > baseMaxUnits*2 {
-			// 先尝试按 2 行放下；若字号会小于 96px，则允许最多 3 行并放大字号（3 行在 720p 下可同时容纳两组）
-			fs2 := int(availWidth * 2 / pairUnits)
-			if fs2 > baseSize {
-				fs2 = baseSize
-			}
-			if fs2 < 96 {
-				fs3 := int(availWidth * 3 / pairUnits)
-				if fs3 > baseSize {
-					fs3 = baseSize
+		if wordWrap {
+			if pairUnits > baseMaxUnits*2 {
+				// 逐字行允许按 2 行或 3 行排布，字号不足时逐级缩小。
+				fs2 := int(availWidth * 2 / pairUnits)
+				if fs2 > baseSize {
+					fs2 = baseSize
 				}
-				if fs3 > 100 {
-					fs3 = 100
+				if fs2 < 96 {
+					fs3 := int(availWidth * 3 / pairUnits)
+					if fs3 > baseSize {
+						fs3 = baseSize
+					}
+					if fs3 > 100 {
+						fs3 = 100
+					}
+					if fs3 > fs2 {
+						fs2 = fs3
+					}
 				}
-				if fs3 > fs2 {
-					fs2 = fs3
+				if fs2 < 48 {
+					fs2 = 48
+				}
+				if fs2 < fontSize {
+					fontSize = fs2
 				}
 			}
-			if fs2 < 48 {
-				fs2 = 48
+		} else if pairUnits > 0 {
+			// 纯逐行歌词不拆分：按单行长度缩小字号。
+			if fit := int(availWidth / pairUnits); fit < fontSize {
+				fontSize = fit
 			}
-			if fs2 < fontSize {
-				fontSize = fs2
+		}
+		// 混合来源中若某一行没有逐字时间轴，该行仍不自动换行，确保能单行容纳。
+		if !lineHasWords {
+			if u := assLineUnits(line); u > 0 {
+				if fit := int(availWidth / u); fit < fontSize {
+					fontSize = fit
+				}
 			}
+		}
+		if nextLine != nil && !nextHasWords {
+			if u := assLineUnits(*nextLine); u > 0 {
+				if fit := int(availWidth / u); fit < fontSize {
+					fontSize = fit
+				}
+			}
+		}
+		if wordWrap {
+			// 单个词也不能宽于一行；必要时继续缩小字号。
+			maxWordUnits := 0.0
+			if lineHasWords {
+				for _, w := range line.Words {
+					if u := assTextUnits(w.Text); u > maxWordUnits {
+						maxWordUnits = u
+					}
+				}
+			}
+			if nextHasWords {
+				for _, w := range nextLine.Words {
+					if u := assTextUnits(w.Text); u > maxWordUnits {
+						maxWordUnits = u
+					}
+				}
+			}
+			if maxWordUnits > 0 {
+				if fit := int(availWidth / maxWordUnits); fit < fontSize {
+					fontSize = fit
+				}
+			}
+		}
+		if fontSize < 24 {
+			fontSize = 24
 		}
 		unitsPerLine := availWidth / float64(fontSize)
 
@@ -195,7 +270,7 @@ func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, f
 			}
 			activeText = tb.String()
 		} else {
-			activeText = fmt.Sprintf("{\\fad(100,100)}%s", assWrapPlain(line.Text, unitsPerLine))
+			activeText = fmt.Sprintf("{\\fad(100,100)}%s", assEscape(line.Text))
 		}
 		// 保持显示到下一句开始（最后一句保持到视频结束）；这句唱完后只取消高亮，不清空两行。
 		pairEnd := totalDurMs
@@ -215,12 +290,12 @@ func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, f
 		b.WriteString(fmt.Sprintf("Dialogue: 0,%s,%s,Lyric,,0,0,0,,%s%s\n",
 			assTime(start), assTime(highlightEnd), prefix, activeText))
 
-		if i+1 < len(lines) {
-			nt := assNextText(lines[i+1])
+		if nextLine != nil {
+			nt := assNextText(*nextLine)
 			if nt != "" && pairEnd > start {
 				nextPrefix := fmt.Sprintf("{\\fs%d%s\\fad(120,120)}", fontSize, nextPos)
 				b.WriteString(fmt.Sprintf("Dialogue: 0,%s,%s,Next,,0,0,0,,%s%s\n",
-					assTime(start), assTime(pairEnd), nextPrefix, assWrapPlain(nt, unitsPerLine)))
+					assTime(start), assTime(pairEnd), nextPrefix, assWrapWordText(*nextLine, unitsPerLine)))
 			}
 		}
 		// 高亮结束后：保持焦点行可见（变暗、无逐字高亮），直到下一句开始
@@ -228,7 +303,7 @@ func buildASS(track *LyricTrack, shiftMs, totalDurMs int64, width, height int, f
 			if ht := assNextText(line); ht != "" {
 				holdPrefix := fmt.Sprintf("{\\fs%d%s\\fad(80,80)}", fontSize, focusPos)
 				b.WriteString(fmt.Sprintf("Dialogue: 0,%s,%s,Next,,0,0,0,,%s%s\n",
-					assTime(highlightEnd), assTime(pairEnd), holdPrefix, assWrapPlain(ht, unitsPerLine)))
+					assTime(highlightEnd), assTime(pairEnd), holdPrefix, assWrapWordText(line, unitsPerLine)))
 			}
 		}
 	}

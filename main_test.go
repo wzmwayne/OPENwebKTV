@@ -881,3 +881,44 @@ func TestShouldSkipFinalContextUpdate(t *testing.T) {
 	}
 	_ = oldCtx
 }
+
+func TestASSWordOnlyLongWrap(t *testing.T) {
+	words := make([]Word, 0, 30)
+	var text string
+	for i := 0; i < 30; i++ {
+		words = append(words, Word{T: int64(i * 100), D: 100, Text: "字"})
+		text += "字"
+	}
+	wordTrack := &LyricTrack{ID: "w", Kind: "word", Lines: []LyricLine{{Start: 0, End: 3000, Text: text, Words: words}}}
+	wordASS := buildASS(wordTrack, 0, 3000, 1280, 720, "")
+	if !strings.Contains(wordASS, "\\N") {
+		t.Fatalf("word-synced long lyric should auto-wrap: %s", wordASS)
+	}
+	lineTrack := &LyricTrack{ID: "l", Kind: "line", Lines: []LyricLine{{Start: 0, End: 3000, Text: text}}}
+	lineASS := buildASS(lineTrack, 0, 3000, 1280, 720, "")
+	if strings.Contains(lineASS, "\\N") {
+		t.Fatalf("line-synced lyric must not auto-wrap")
+	}
+}
+
+func TestFinalQueueFIFO(t *testing.T) {
+	m := &Media{
+		final:       map[string]*FinalState{},
+		gen:         map[string]int{},
+		finalCancel: map[string]finalCancelEntry{},
+		finalWake:   make(chan struct{}, 1),
+	}
+	m.finalWorkerOnce.Do(func() {}) // 防止测试期间启动真实 worker
+	a := &Song{ID: "a"}
+	b := &Song{ID: "b"}
+	m.EnsureFinal(a, "t", ComposeContext{Key: "a"})
+	m.EnsureFinal(b, "t", ComposeContext{Key: "b"})
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.finalQueue) != 2 || m.finalQueue[0].song.ID != "a" || m.finalQueue[1].song.ID != "b" {
+		t.Fatalf("final jobs must stay in enqueue order: %+v", m.finalQueue)
+	}
+	for _, ent := range m.finalCancel {
+		ent.cancel()
+	}
+}
