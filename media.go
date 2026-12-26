@@ -117,7 +117,7 @@ type Media struct {
 	finalCancel     map[string]finalCancelEntry
 	sem             chan struct{}
 	encoderOnce     sync.Once
-	encoderKind     string
+	encoder         encoderSelection
 
 	mvDir     string
 	finalDir  string
@@ -525,16 +525,23 @@ func (m *Media) failFinal(songID string, gen int, err error) {
 	m.fire(songID)
 }
 
-func (m *Media) ensureEncoder() string {
+func (m *Media) ensureEncoder() encoderSelection {
 	m.encoderOnce.Do(func() {
-		m.encoderKind = detectVideoEncoder(m.cfg)
-		log.Printf("[owk] 视频编码器: %s", m.encoderKind)
+		m.encoder = detectVideoEncoder(m.cfg)
+		if m.encoder.Kind == "h264_vaapi" && m.encoder.Driver != "" {
+			_ = os.Setenv("LIBVA_DRIVER_NAME", m.encoder.Driver)
+		}
+		log.Printf("[owk] 视频编码器: %s", m.encoder.describe())
 	})
-	return m.encoderKind
+	return m.encoder
+}
+
+func (m *Media) encoderProfile() encodeProfile {
+	return encoderProfileFor(m.ensureEncoder(), m.cfg)
 }
 
 func (m *Media) videoEncodeArgs() []string {
-	return videoEncodeArgs(m.ensureEncoder(), m.cfg)
+	return m.encoderProfile().VideoArgs
 }
 
 var errStaleJob = errors.New("stale final job")
@@ -577,7 +584,7 @@ func introCacheKey(m *Media, title string, list []string, encoder string) string
 
 // ensureCompCache 复用/生成“MV+歌词+二维码”合成层；该层不依赖播放列表上下文。
 func (m *Media) ensureCompCache(jobCtx context.Context, song *Song, trackID string, track *LyricTrack, raw RawState, gen int) (string, int64, error) {
-	key := compCacheKey(m, song, trackID, track, raw, m.ensureEncoder())
+	key := compCacheKey(m, song, trackID, track, raw, m.ensureEncoder().cacheKey())
 	if cs := m.getComp(song.ID, key); cs != nil {
 		return cs.Path, cs.DurMs, nil
 	}
@@ -633,7 +640,7 @@ func (m *Media) ensureIntroCache(jobCtx context.Context, song *Song, ctx Compose
 	if m.cfg.IntroMs <= 0 {
 		return "", 0, nil
 	}
-	key := introCacheKey(m, song.Title, ctx.List, m.ensureEncoder())
+	key := introCacheKey(m, song.Title, ctx.List, m.ensureEncoder().cacheKey())
 	if is := m.getIntro(song.ID, key); is != nil {
 		return is.Path, is.DurMs, nil
 	}
@@ -646,7 +653,7 @@ func (m *Media) ensureIntroCache(jobCtx context.Context, song *Song, ctx Compose
 	}
 	defer os.RemoveAll(workDir)
 	tmp := filepath.Join(workDir, "intro.mp4")
-	if err := genIntroCard(jobCtx, m.cfg, m.qrPath, workDir, tmp, m.cfg.IntroMs, song.Title, ctx.List, m.videoEncodeArgs()); err != nil {
+	if err := genIntroCard(jobCtx, m.cfg, m.qrPath, workDir, tmp, m.cfg.IntroMs, song.Title, ctx.List, m.encoderProfile()); err != nil {
 		return "", 0, err
 	}
 	if err := jobCtx.Err(); err != nil {
@@ -834,6 +841,7 @@ func (m *Media) buildRawMV(song *Song, progress func(MVProgress)) error {
 }
 
 func (m *Media) composeMV(jobCtx context.Context, raw RawState, workDir, outPath string, hasLyrics bool, onProgress func(int)) error {
+	profile := m.encoderProfile()
 	hasAudio := m.probeHasAudio(raw.Path)
 	durSec := fmt.Sprintf("%.3f", float64(raw.DurMs)/1000)
 	qrSize := m.cfg.Height / 4
@@ -860,8 +868,10 @@ func (m *Media) composeMV(jobCtx context.Context, raw RawState, workDir, outPath
 	} else {
 		filter += ";[base][q]overlay=W-w-" + strconv.Itoa(pad) + ":" + strconv.Itoa(pad)
 	}
-	filter += watermarkDrawtexts(m.cfg, pad, "wm_top.txt", "wm_bottom.txt") + ",format=yuv420p[v]"
-	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-i", raw.Path, "-i", m.qrPath}
+	filter += watermarkDrawtexts(m.cfg, pad, "wm_top.txt", "wm_bottom.txt") + "," + profile.FilterTail + "[v]"
+	args := []string{"-y", "-hide_banner", "-loglevel", "error"}
+	args = append(args, profile.DecodeInputArgs...)
+	args = append(args, "-i", raw.Path, "-i", m.qrPath)
 	if !hasAudio {
 		args = append(args, "-f", "lavfi", "-t", durSec, "-i", "anullsrc=r=48000:cl=stereo")
 	}
@@ -871,7 +881,7 @@ func (m *Media) composeMV(jobCtx context.Context, raw RawState, workDir, outPath
 	} else {
 		args = append(args, "-map", "2:a:0")
 	}
-	args = append(args, m.videoEncodeArgs()...)
+	args = append(args, profile.VideoArgs...)
 	args = append(args,
 		"-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
 		"-t", durSec, outPath,
@@ -913,7 +923,8 @@ func (m *Media) concatFinal(jobCtx context.Context, workDir, introPath, compPath
 	count++
 	filter += "concat=n=" + strconv.Itoa(count) + ":v=1:a=1[v][a]"
 	args = append(args, "-filter_complex", filter, "-map", "[v]", "-map", "[a]")
-	args = append(args, m.videoEncodeArgs()...)
+	// 兜底重编码保持软件编码，避免 VAAPI 需要额外上传滤镜链。
+	args = append(args, videoEncodeArgs("libx264", m.cfg)...)
 	args = append(args,
 		"-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
 		"-movflags", "+faststart", outPath,
@@ -924,7 +935,7 @@ func (m *Media) concatFinal(jobCtx context.Context, workDir, introPath, compPath
 func (m *Media) QRPath() string { return m.qrPath }
 
 func (m *Media) composeKey() string {
-	return fmt.Sprintf("v9|%s|%d|%d|%d|%d|%s|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.AssFont, m.mvSrc.Name(), m.cfg.VideoEncoder)
+	return fmt.Sprintf("v10|%s|%d|%d|%d|%d|%s|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.AssFont, m.mvSrc.Name(), m.cfg.VideoEncoder)
 }
 
 func (m *Media) ComposedURL(songID, rev string) string {

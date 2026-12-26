@@ -732,6 +732,14 @@ func TestVideoEncodeArgsDefaultModerate(t *testing.T) {
 	if args := strings.Join(videoEncodeArgs("h264_nvenc", cfg), " "); !strings.Contains(args, "h264_nvenc") || !strings.Contains(args, "-maxrate 2M") {
 		t.Fatalf("unexpected nvenc args: %s", args)
 	}
+	va := strings.Join(videoEncodeArgs("h264_vaapi", cfg), " ")
+	if !strings.Contains(va, "h264_vaapi") || !strings.Contains(va, "-qp 28") {
+		t.Fatalf("unexpected vaapi args: %s", va)
+	}
+	p := encoderProfileFor(encoderSelection{Kind: "h264_vaapi", Device: "/dev/dri/card0", Driver: "i965"}, cfg)
+	if p.FilterTail != "format=nv12,hwupload" || !strings.Contains(strings.Join(p.DecodeInputArgs, " "), "-hwaccel vaapi") || !strings.Contains(strings.Join(p.SoftwareInputArgs, " "), "-vaapi_device /dev/dri/card0") {
+		t.Fatalf("unexpected vaapi profile: %+v", p)
+	}
 }
 
 func TestResolveToolPathPrefersLocalBin(t *testing.T) {

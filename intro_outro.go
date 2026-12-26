@@ -15,7 +15,7 @@ const qrOverlayAlpha = "0.6"
 // 片头延长并展示 EULA / NOTICE / 免责声明摘要，同时叠加左下角源码水印与左上角版权声明。
 // 片头由独立缓存复用，与合成层分开；取消片尾，固定显示“当前播放”。
 // 输出与 composeMV 使用相同的编码参数，便于 concat -c copy。
-func genIntroCard(jobCtx context.Context, cfg Config, qrPath, workDir, outPath string, durMs int64, title string, list []string, videoArgs []string) error {
+func genIntroCard(jobCtx context.Context, cfg Config, qrPath, workDir, outPath string, durMs int64, title string, list []string, profile encodeProfile) error {
 	if durMs <= 0 {
 		durMs = 10000
 	}
@@ -145,16 +145,17 @@ func genIntroCard(jobCtx context.Context, cfg Config, qrPath, workDir, outPath s
 		fmt.Fprintf(&chain, ",drawtext=%s:textfile=%s:fontcolor=0xD0D0D0:fontsize=%d:x=%d:y=%d", font, file, legalSize, x, legalY+i*legalStep)
 	}
 	fmt.Fprintf(&chain, ",drawtext=%s:textfile=%s:fontcolor=0xFFFFFF:fontsize=%d:x=(w-text_w)/2:y=%d", font, promptFile, promptSize, cfg.Height*84/100)
-	chain.WriteString(",format=yuv420p[v]")
-	args := []string{
-		"-y", "-hide_banner", "-loglevel", "error",
+	chain.WriteString("," + profile.FilterTail + "[v]")
+	args := []string{"-y", "-hide_banner", "-loglevel", "error"}
+	args = append(args, profile.SoftwareInputArgs...)
+	args = append(args,
 		"-f", "lavfi", "-i", fmt.Sprintf("color=c=0x0e0e0e:s=%dx%d:r=%d:d=%s", cfg.Width, cfg.Height, cfg.FPS, durSec),
 		"-f", "lavfi", "-i", fmt.Sprintf("anullsrc=r=48000:cl=stereo:d=%s", durSec),
 		"-i", qrPath,
 		"-filter_complex", chain.String(),
 		"-map", "[v]", "-map", "1:a",
-	}
-	args = append(args, videoArgs...)
+	)
+	args = append(args, profile.VideoArgs...)
 	args = append(args,
 		"-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
 		"-t", durSec, outPath,

@@ -48,7 +48,9 @@ make build
 | `OWK_ASS_FONT` | `Noto Sans CJK SC` | 歌词 ASS 字体名 |
 | `OWK_WIDTH` / `OWK_HEIGHT` / `OWK_FPS` | `1280` / `720` / `30` | 成片规格（其他尺寸的 MV 会等比缩放并居中补黑边到 720p） |
 | `OWK_INTRO_SEC` | `10` | 片头时长（秒，默认 10）；片头展示 EULA/免责声明摘要与“请暂停阅读” |
-| `OWK_VIDEO_ENCODER` | `auto` | 视频编码器：自动探测 NVENC/QSV/AMF，失败回退 `libx264`；也可强制 `libx264` 或指定硬件编码器 |
+| `OWK_VIDEO_ENCODER` | `auto` | 视频编码器：自动探测 NVENC/QSV/AMF/VAAPI，失败回退 `libx264`；选择 VAAPI 时同时启用硬件解码与硬件编码；也可强制 `libx264` 或指定编码器 |
+| `OWK_VAAPI_DEVICE` | 自动扫描 | VAAPI 设备，例如 `/dev/dri/card0`；默认优先扫描 `/dev/dri/card*` 再扫描 `renderD*` |
+| `OWK_VAAPI_DRIVER` | 自动尝试 | libva 驱动，例如 `i965`、`iHD`；默认依次尝试现有环境、`i965`、`iHD`、libva 自动选择 |
 | `OWK_MV_SOURCE` | `bilibili` | 当前仅支持 `bilibili`（B 站免登录 720P 解析：DASH 选择 ≤720P、H.264 优先，非签名接口失败回退 WBI） |
 | `OWK_SEARCH_SOURCE` | `bilibili` | 当前仅支持 `bilibili`（B 站搜索接口，非签名失败回退 WBI） |
 | `OWK_LYRIC_SOURCE` | `netease` | `netease`（默认聚合：按 BV 缓存后查网易云 YRC/LRC、LRCLIB、酷狗 KRC，网易云无逐字时补 AMLL TTML）或 `none` |
@@ -156,7 +158,7 @@ data/          运行时生成（被 .gitignore 忽略）
 - `data/lyrics/<bvid>-p<N>.json`：按 BV 号 + 分P缓存的歌词候选与来源状态（网易云等）。
 - `data/media/mv/<bvid>-p<N>.mp4`：所选分P原始 MV 缓存；`comp/<id>.mp4 + <id>.json`：MV+歌词+二维码合成层缓存；`intro/<id>.mp4 + <id>.json`：独立片头缓存；`final/<id>.mp4 + <id>.json`：成片及 sidecar（歌词来源 ID、合成上下文 key（含分P）、时长），重启后已合成且当前分P/歌词来源仍匹配的成片直接复用。
 - 歌曲从播放列表移除时，如果它正在合成，会立即取消对应 ffmpeg 进程并清理该歌曲的 `final/comp/intro` 文件与临时工作目录；原始 MV 缓存保留。
-- 视频编码默认 `libx264 superfast + CRF 28`（文件体积可控），启动后首次合成前自动探测 NVENC/QSV/AMF 硬件编码器，探测失败回退软件编码；中间文件不加 `+faststart`，只在最终成片写入。
+- 视频编码默认优先探测硬件编码器（NVENC/QSV/AMF/VAAPI），探测失败回退 `libx264 superfast + CRF 28`；使用 VAAPI 时合成阶段同时启用 VAAPI 硬件解码与硬件编码，片头使用 VAAPI 硬件编码；中间文件不加 `+faststart`，只在最终成片写入。
 - 每次启动都会清空播放列表（保留歌曲目录、历史、歌词选择/偏移、控制端编号/Cookie 与同意状态等持久状态），播放器回到 idle。
 - 服务端无鉴权（局域网信任模型）；如需公网暴露请自行加反向代理与访问控制。
 
