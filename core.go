@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -9,12 +10,15 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 type CtlState struct {
 	Tab          string
 	Query        string
 	Results      []SearchResult
+	Searching    bool
+	SearchError  string
 	DetailSong   string
 	PreviewLyric string
 }
@@ -93,14 +97,17 @@ type PlayerView struct {
 }
 
 type CtlSnapshot struct {
-	Type     string         `json:"type"`
-	CtlID    int            `json:"ctlId"`
-	Tab      string         `json:"tab"`
-	Query    string         `json:"query"`
-	Results  []SearchResult `json:"results"`
-	Detail   *DetailView    `json:"detail"`
-	Player   PlayerView     `json:"player"`
-	Playlist []PlaylistView `json:"playlist"`
+	Type         string         `json:"type"`
+	CtlID        int            `json:"ctlId"`
+	Tab          string         `json:"tab"`
+	Query        string         `json:"query"`
+	Results      []SearchResult `json:"results"`
+	Searching    bool           `json:"searching"`
+	SearchError  string         `json:"searchError,omitempty"`
+	SearchSource string         `json:"searchSource,omitempty"`
+	Detail       *DetailView    `json:"detail"`
+	Player       PlayerView     `json:"player"`
+	Playlist     []PlaylistView `json:"playlist"`
 }
 
 type playerMsg struct {
@@ -133,19 +140,31 @@ type ctlMsg struct {
 	PositionMs int64  `json:"positionMs"`
 }
 
+type persistedSong struct {
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	Artist     string `json:"artist"`
+	DurationMs int64  `json:"durationMs"`
+	Source     string `json:"source"`
+	Cover      string `json:"cover,omitempty"`
+}
+
 type persistState struct {
-	NextCtlID   int               `json:"nextCtlId"`
-	Controllers map[string]int    `json:"controllers"`
-	Playlist    []string          `json:"playlist"`
-	LyricSel    map[string]string `json:"lyricSel"`
-	History     []string          `json:"history,omitempty"`
+	NextCtlID   int                      `json:"nextCtlId"`
+	Controllers map[string]int           `json:"controllers"`
+	Playlist    []string                 `json:"playlist"`
+	LyricSel    map[string]string        `json:"lyricSel"`
+	History     []string                 `json:"history,omitempty"`
+	Songs       map[string]persistedSong `json:"songs,omitempty"`
 }
 
 type Core struct {
-	mu    sync.Mutex
-	cfg   Config
-	cat   *Catalog
-	media *Media
+	mu        sync.Mutex
+	cfg       Config
+	cat       *Catalog
+	media     *Media
+	searchSrc SearchSource
+	searchSeq map[int]int64
 
 	nextCtlID int
 	tokens    map[string]int
@@ -188,7 +207,9 @@ func NewCore(cfg Config) (*Core, error) {
 		curIdx:    -1,
 		status:    "idle",
 		nextCtlID: 1,
+		searchSeq: map[int]int64{},
 	}
+	c.searchSrc = NewSearchSource(cfg, cat)
 	c.loadState()
 	media, err := NewMedia(cfg, cat, c.notifyMedia)
 	if err != nil {
@@ -223,6 +244,14 @@ func (c *Core) loadState() {
 	if st.LyricSel != nil {
 		c.lyricSel = st.LyricSel
 	}
+	for _, ps := range st.Songs {
+		if ps.ID != "" && ps.Source != "demo" {
+			c.cat.RegisterSong(&Song{
+				ID: ps.ID, Title: ps.Title, Artist: ps.Artist,
+				DurationMs: ps.DurationMs, Source: ps.Source, Cover: ps.Cover,
+			})
+		}
+	}
 	for _, id := range st.Playlist {
 		if c.cat.Get(id) != nil {
 			c.playlist = append(c.playlist, id)
@@ -250,12 +279,39 @@ func (c *Core) loadState() {
 }
 
 func (c *Core) saveLocked() {
+	ids := map[string]bool{}
+	for _, id := range c.playlist {
+		ids[id] = true
+	}
+	for _, id := range c.history {
+		ids[id] = true
+	}
+	for id := range c.lyricSel {
+		ids[id] = true
+	}
+	for _, ctl := range c.ctls {
+		if ctl.State.DetailSong != "" {
+			ids[ctl.State.DetailSong] = true
+		}
+	}
+	songs := map[string]persistedSong{}
+	for id := range ids {
+		s := c.cat.Get(id)
+		if s == nil || s.Source == "" || s.Source == "demo" {
+			continue
+		}
+		songs[id] = persistedSong{
+			ID: s.ID, Title: s.Title, Artist: s.Artist,
+			DurationMs: s.DurationMs, Source: s.Source, Cover: s.Cover,
+		}
+	}
 	st := persistState{
 		NextCtlID:   c.nextCtlID,
 		Controllers: c.tokens,
 		Playlist:    c.playlist,
 		LyricSel:    c.lyricSel,
 		History:     c.history,
+		Songs:       songs,
 	}
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
@@ -302,7 +358,7 @@ func (c *Core) ensureCtlLocked(id int, token string) *Ctl {
 		ctl = &Ctl{
 			ID:    id,
 			Token: token,
-			State: CtlState{Tab: "search", Results: c.searchLocked("")},
+			State: CtlState{Tab: "search", Results: c.mergePinnedResultsLocked("", nil)},
 			conns: map[*wsClient]struct{}{},
 		}
 		c.ctls[id] = ctl
@@ -334,32 +390,88 @@ func (c *Core) markHistoryLocked(songID string) {
 	c.history = next
 }
 
-// searchLocked 返回搜索结果：命中查询的“点过”歌曲置顶（最近点过的在前）。
-func (c *Core) searchLocked(query string) []SearchResult {
-	all := c.cat.Search(query)
-	if len(all) == 0 {
-		return []SearchResult{}
-	}
-	pinned := make(map[string]bool, len(c.history))
-	for _, id := range c.history {
-		pinned[id] = true
-	}
-	out := make([]SearchResult, 0, len(all))
-	for _, hid := range c.history {
-		for _, r := range all {
-			if r.ID == hid {
-				r.Pinned = true
-				out = append(out, r)
-				break
+// mergePinnedResultsLocked 把命中查询的“点过”歌曲置顶（最近点过的在前），再去重追加普通结果。
+func (c *Core) mergePinnedResultsLocked(query string, results []SearchResult) []SearchResult {
+	q := strings.ToLower(strings.TrimSpace(query))
+	tokens := strings.Fields(q)
+	matches := func(s *Song) bool {
+		if s == nil {
+			return false
+		}
+		if len(tokens) == 0 {
+			return true
+		}
+		hay := strings.ToLower(s.Title + " " + s.Artist + " " + s.ID)
+		for _, tok := range tokens {
+			if !strings.Contains(hay, tok) {
+				return false
 			}
 		}
+		return true
 	}
-	for _, r := range all {
-		if !pinned[r.ID] {
-			out = append(out, r)
+	out := make([]SearchResult, 0, len(results)+8)
+	seen := map[string]bool{}
+	pinnedCount := 0
+	for _, hid := range c.history {
+		if pinnedCount >= 20 {
+			break
 		}
+		if seen[hid] {
+			continue
+		}
+		s := c.cat.Get(hid)
+		if s == nil || !matches(s) {
+			continue
+		}
+		out = append(out, SearchResult{
+			ID: s.ID, Title: s.Title, Artist: s.Artist, DurationMs: s.DurationMs,
+			Pinned: true, Source: s.Source, Cover: s.Cover,
+		})
+		seen[hid] = true
+		pinnedCount++
+	}
+	for _, r := range results {
+		if r.ID == "" || seen[r.ID] {
+			continue
+		}
+		seen[r.ID] = true
+		out = append(out, r)
 	}
 	return out
+}
+
+// runSearch 在锁外执行网络搜索，完成后回写控制端状态（世代号防止旧请求覆盖新搜索）。
+func (c *Core) runSearch(ctl *Ctl, query string, seq int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	results, err := c.searchSrc.Search(ctx, query, 1)
+	if err == nil {
+		for _, r := range results {
+			src := r.Source
+			if src == "" {
+				src = "bilibili"
+			}
+			c.cat.RegisterSong(&Song{
+				ID: r.ID, Title: r.Title, Artist: r.Artist,
+				DurationMs: r.DurationMs, Source: src, Cover: r.Cover,
+			})
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.searchSeq[ctl.ID] != seq {
+		return
+	}
+	ctl.State.Searching = false
+	if err != nil {
+		ctl.State.SearchError = err.Error()
+		ctl.State.Results = []SearchResult{}
+		c.pushCtlLocked(ctl)
+		return
+	}
+	ctl.State.SearchError = ""
+	ctl.State.Results = c.mergePinnedResultsLocked(query, results)
+	c.pushCtlLocked(ctl)
 }
 
 func (c *Core) detailSongLocked(ctl *Ctl) *Song {
@@ -384,7 +496,7 @@ func (c *Core) desiredTrackIDLocked(song *Song) string {
 	}
 	tr, _, _ := resolveTrack(song, c.lyricSel[song.ID])
 	if tr == nil {
-		return ""
+		return noLyricsTrackID
 	}
 	return tr.ID
 }
@@ -601,15 +713,22 @@ func (c *Core) snapshotLocked(ctl *Ctl, pv PlayerView, pl []PlaylistView) CtlSna
 	if tab == "" {
 		tab = "search"
 	}
+	searchSrcName := ""
+	if c.searchSrc != nil {
+		searchSrcName = c.searchSrc.Name()
+	}
 	return CtlSnapshot{
-		Type:     "state",
-		CtlID:    ctl.ID,
-		Tab:      tab,
-		Query:    ctl.State.Query,
-		Results:  results,
-		Detail:   c.detailViewLocked(ctl),
-		Player:   pv,
-		Playlist: pl,
+		Type:         "state",
+		CtlID:        ctl.ID,
+		Tab:          tab,
+		Query:        ctl.State.Query,
+		Results:      results,
+		Searching:    ctl.State.Searching,
+		SearchError:  ctl.State.SearchError,
+		SearchSource: searchSrcName,
+		Detail:       c.detailViewLocked(ctl),
+		Player:       pv,
+		Playlist:     pl,
 	}
 }
 
@@ -972,8 +1091,13 @@ func (c *Core) HandleCtlMsg(ctl *Ctl, m ctlMsg) {
 		c.pushCtlLocked(ctl)
 	case "search":
 		ctl.State.Query = m.Query
-		ctl.State.Results = c.searchLocked(m.Query)
+		ctl.State.Searching = true
+		ctl.State.SearchError = ""
+		ctl.State.Results = []SearchResult{}
+		c.searchSeq[ctl.ID]++
+		seq := c.searchSeq[ctl.ID]
 		c.pushCtlLocked(ctl)
+		go c.runSearch(ctl, m.Query, seq)
 	case "open_song":
 		song := c.cat.Get(m.SongID)
 		if song == nil {

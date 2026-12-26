@@ -351,10 +351,17 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 		m.failFinal(song.ID, gen, fmt.Errorf("MV 生成失败: %s", raw.Error))
 		return
 	}
-	track := song.Track(trackID)
-	if track == nil {
-		m.failFinal(song.ID, gen, fmt.Errorf("歌词来源不存在: %s", trackID))
-		return
+	var track *LyricTrack
+	leadIn := m.cfg.LeadInMs
+	if trackID == noLyricsTrackID {
+		// 真实 B 站歌曲尚未接入歌词源：不烧录歌词，也不显示预备唱提示。
+		leadIn = 0
+	} else {
+		track = song.Track(trackID)
+		if track == nil {
+			m.failFinal(song.ID, gen, fmt.Errorf("歌词来源不存在: %s", trackID))
+			return
+		}
 	}
 	if !m.stageFinal(song.ID, gen, "生成歌词字幕") {
 		return
@@ -366,7 +373,7 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 	}
 	defer os.RemoveAll(workDir)
 	// 歌词烧录在 MV 片段上（片头由 concat 拼在前面），所以时间轴只有 track.OffsetMs，不加片头时长。
-	ass := buildASS(track, 0, raw.DurMs, m.cfg.Width, m.cfg.Height, m.cfg.AssFont, m.cfg.LeadInMs)
+	ass := buildASS(track, 0, raw.DurMs, m.cfg.Width, m.cfg.Height, m.cfg.AssFont, leadIn)
 	if err := os.WriteFile(filepath.Join(workDir, "lyrics.ass"), []byte(ass), 0o644); err != nil {
 		m.failFinal(song.ID, gen, err)
 		return
@@ -530,7 +537,7 @@ func (m *Media) concatFinal(workDir, introPath, compPath, outroPath, outPath str
 }
 
 func (m *Media) composeKey() string {
-	return fmt.Sprintf("v3|%s|%d|%d|%d|%d|%d|%d|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.OutroMs, m.cfg.LeadInMs, m.cfg.AssFont, m.mvSrc.Name())
+	return fmt.Sprintf("v4|%s|%d|%d|%d|%d|%d|%d|%s|%s", m.cfg.PublicURL, m.cfg.Width, m.cfg.Height, m.cfg.FPS, m.cfg.IntroMs, m.cfg.OutroMs, m.cfg.LeadInMs, m.cfg.AssFont, m.mvSrc.Name())
 }
 
 func (m *Media) ComposedURL(songID, rev string) string {

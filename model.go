@@ -125,6 +125,8 @@ type Song struct {
 	Title      string       `json:"title"`
 	Artist     string       `json:"artist"`
 	DurationMs int64        `json:"durationMs"`
+	Source     string       `json:"source,omitempty"`
+	Cover      string       `json:"cover,omitempty"`
 	Color      string       `json:"color,omitempty"`
 	Freq       int          `json:"freq,omitempty"`
 	Lyrics     []LyricTrack `json:"lyrics,omitempty"`
@@ -201,6 +203,9 @@ func resolveTrack(song *Song, setting string) (track *LyricTrack, ranked []ranke
 	}
 	return nil, ranked, true
 }
+
+// noLyricsTrackID 表示该歌曲当前没有任何可用歌词来源（例如尚未接入歌词源的真实视频）。
+const noLyricsTrackID = "__none__"
 
 func abs64(v int64) int64 {
 	if v < 0 {

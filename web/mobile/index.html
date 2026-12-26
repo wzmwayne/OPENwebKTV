@@ -272,7 +272,13 @@
     $('view-control').classList.toggle('hidden', snap.tab !== 'control');
     var input = $('searchInput');
     if (document.activeElement !== input && input.value !== (snap.query || '')) input.value = snap.query || '';
-    $('searchHint').textContent = (snap.query || '').trim() ? '匹配「' + snap.query + '」' : '空查询显示全部演示歌曲';
+    var hintText = '';
+    if (snap.searching) hintText = '搜索中…';
+    else if (snap.searchError) hintText = '搜索失败：' + snap.searchError;
+    else if ((snap.query || '').trim()) hintText = '匹配「' + snap.query + '」';
+    else if (snap.searchSource === 'bilibili') hintText = '输入关键词搜索 B 站视频；空查询显示点过的歌曲';
+    else hintText = '空查询显示全部演示歌曲';
+    $('searchHint').textContent = hintText;
     renderResults(snap.results || []);
     renderDetail(snap.detail || null);
     renderPlaylist(snap.playlist || []);
@@ -293,7 +299,15 @@
   function renderResults(results) {
     var box = $('results');
     if (!results.length) {
-      box.innerHTML = '<div class="empty-state mdst-muted">没有找到相关歌曲</div>';
+      if (snap && snap.searching) {
+        box.innerHTML = '<div class="empty-state mdst-muted"><span class="mdst-spinner mdst-spinner--sm"></span> 搜索中…</div>';
+      } else if (snap && snap.searchError) {
+        box.innerHTML = '<div class="empty-state mdst-muted">搜索失败，请稍后重试</div>';
+      } else if (snap && !(snap.query || '').trim() && snap.searchSource === 'bilibili') {
+        box.innerHTML = '<div class="empty-state mdst-muted">输入关键词搜索 B 站视频</div>';
+      } else {
+        box.innerHTML = '<div class="empty-state mdst-muted">没有找到相关歌曲</div>';
+      }
       return;
     }
     var html = '';
@@ -348,6 +362,7 @@
     renderLyricOptions(d);
 
     var autoBtn = $('autoBtn');
+    autoBtn.disabled = !d.options || d.options.length === 0;
     var autoActive = d.selectionSetting === '';
     autoBtn.classList.toggle('mdst-button--solid', autoActive);
     autoBtn.textContent = autoActive ? '自动选择最优（当前）' : '自动选择最优';
@@ -446,6 +461,11 @@
 
   function renderLyricOptions(d) {
     var box = $('lyricOptions');
+    if (!d.options || !d.options.length) {
+      box.innerHTML = '<div class="empty-state mdst-muted">暂无可用歌词来源（歌词源待接入）</div>';
+      optionLyrics = [];
+      return;
+    }
     var html = '';
     for (var i = 0; i < d.options.length; i++) {
       var o = d.options[i];

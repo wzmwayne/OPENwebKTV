@@ -10,18 +10,21 @@ import (
 func testConfig(t *testing.T) Config {
 	t.Helper()
 	return Config{
-		Addr:      ":0",
-		PublicURL: "http://127.0.0.1:8080",
-		DataDir:   t.TempDir(),
-		FFmpeg:    "ffmpeg",
-		FFprobe:   "ffprobe",
-		AssFont:   "Noto Sans CJK SC",
-		Width:     1280,
-		Height:    720,
-		FPS:       30,
-		IntroMs:   2000,
-		OutroMs:   2000,
-		LeadInMs:  5000,
+		Addr:         ":0",
+		PublicURL:    "http://127.0.0.1:8080",
+		DataDir:      t.TempDir(),
+		FFmpeg:       "ffmpeg",
+		FFprobe:      "ffprobe",
+		AssFont:      "Noto Sans CJK SC",
+		Width:        1280,
+		Height:       720,
+		FPS:          30,
+		IntroMs:      2000,
+		OutroMs:      2000,
+		LeadInMs:     5000,
+		MVSource:     "demo",
+		LyricSource:  "demo",
+		SearchSource: "demo",
 	}
 }
 
@@ -274,7 +277,7 @@ func TestSearchPinsHistory(t *testing.T) {
 	core.mu.Lock()
 	core.markHistoryLocked("demo-02")
 	core.markHistoryLocked("demo-04")
-	res := core.searchLocked("")
+	res := core.mergePinnedResultsLocked("", core.cat.Search(""))
 	core.mu.Unlock()
 	if len(res) < 2 {
 		t.Fatalf("search results too short")
@@ -286,5 +289,92 @@ func TestSearchPinsHistory(t *testing.T) {
 		if r.Pinned {
 			t.Fatalf("unexpected pinned result: %+v", r)
 		}
+	}
+}
+
+func TestBiliSearchParseAndSelection(t *testing.T) {
+	body := `{"code":0,"message":"OK","data":{"numResults":2,"result":[
+		{"type":"video","bvid":"BV1xx411c7mD","title":"【测试】<em class=\"keyword\">周杰伦</em> &amp; 现场","author":"UP主","duration":"04:03","pic":"//i0.hdslb.com/a.jpg"},
+		{"type":"video","bvid":"","title":"skip","author":"x","duration":"1:00"}
+	]}}`
+	res, err := parseBiliSearch([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 {
+		t.Fatalf("result count = %d, want 1", len(res))
+	}
+	r := res[0]
+	if r.ID != "BV1xx411c7mD" || r.Title != "【测试】周杰伦 & 现场" || r.Source != "bilibili" {
+		t.Fatalf("bad parsed result: %+v", r)
+	}
+	if r.DurationMs != 243000 {
+		t.Fatalf("duration = %d, want 243000", r.DurationMs)
+	}
+	if r.Cover != "https://i0.hdslb.com/a.jpg" {
+		t.Fatalf("cover = %q", r.Cover)
+	}
+	if got := parseBiliDuration([]byte(`"1:02:03"`)); got != 3723000 {
+		t.Fatalf("clock duration = %d", got)
+	}
+	if got := parseBiliDuration([]byte(`123`)); got != 123000 {
+		t.Fatalf("numeric duration = %d", got)
+	}
+}
+
+func TestChooseBiliVideo720AVC(t *testing.T) {
+	mk := func(h, codecid int, codecs string, bw int64) biliStream {
+		return biliStream{Height: h, Codecid: codecid, Codecs: codecs, Bandwidth: bw, BaseURL: "https://example.invalid/v.m4s"}
+	}
+	videos := []biliStream{
+		mk(1080, 7, "avc1.640032", 5000000),
+		mk(720, 12, "hev1.1.6.L120.90", 1500000),
+		mk(720, 7, "avc1.640028", 1200000),
+		mk(480, 7, "avc1.64001F", 800000),
+	}
+	v, ok := chooseVideoStream(videos)
+	if !ok {
+		t.Fatal("no stream chosen")
+	}
+	if v.Height != 720 || v.Codecid != 7 {
+		t.Fatalf("chosen stream = %+v, want 720p AVC", v)
+	}
+	if _, ok := chooseVideoStream([]biliStream{mk(1080, 7, "avc1", 1)}); ok {
+		t.Fatal("should not choose stream above 720p")
+	}
+}
+
+func TestNoLyricsSentinel(t *testing.T) {
+	cfg := testConfig(t)
+	core, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realSong := &Song{ID: "BV1test", Title: "real", Artist: "up", DurationMs: 10000, Source: "bilibili"}
+	core.cat.RegisterSong(realSong)
+	core.mu.Lock()
+	gotReal := core.desiredTrackIDLocked(core.cat.Get("BV1test"))
+	gotDemo := core.desiredTrackIDLocked(core.cat.Get("demo-01"))
+	core.mu.Unlock()
+	if gotReal != noLyricsTrackID {
+		t.Fatalf("real song with no lyrics desired track = %q, want %q", gotReal, noLyricsTrackID)
+	}
+	if gotDemo == "" || gotDemo == noLyricsTrackID {
+		t.Fatalf("demo song should resolve a real lyric track, got %q", gotDemo)
+	}
+}
+
+func TestSanitizeDisplayTextAndFit(t *testing.T) {
+	got := sanitizeDisplayText("【𝐇𝐢-𝐑𝐞𝐬无损】🎵 测试")
+	if got != "【Hi-Res无损】 测试" {
+		t.Fatalf("sanitize = %q", got)
+	}
+	long := "这是一个非常非常非常非常非常非常长的标题需要截断"
+	fit := fitDisplayText(long, 200, 40)
+	if !strings.HasSuffix(fit, "…") || len([]rune(fit)) >= len([]rune(long)) {
+		t.Fatalf("fit = %q, want truncated with ellipsis", fit)
+	}
+	if fitDisplayText("短标题", 400, 40) != "短标题" {
+		t.Fatal("short title should not be truncated")
 	}
 }

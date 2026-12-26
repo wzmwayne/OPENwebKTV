@@ -2,7 +2,7 @@
 
 基于 Go 的局域网 KTV 系统重构骨架：服务端统一编排播放状态，并提前把 **片头 + MV + 逐字歌词 + 二维码 + 片尾** 合成成一个完整 MP4，MV 端只负责播放这个视频。
 
-> 当前为框架阶段：搜索、MV、歌词都使用内置**演示数据**与 ffmpeg 占位资源；真实 B 站抓取逻辑后续接入。
+> 当前阶段：搜索与 MV 已接入 B 站免登录接口（参考 vidlink：非签名搜索/取流，失败回退 WBI 签名；MV 限 720P 及以下、H.264 优先）；歌词源暂为 demo（真实视频暂无歌词，成片按无歌词合成）。
 
 ## 运行
 
@@ -39,8 +39,9 @@ go build -o owk . && ./owk
 | `OWK_WIDTH` / `OWK_HEIGHT` / `OWK_FPS` | `1280` / `720` / `30` | 成片规格（其他尺寸的 MV 会等比缩放并居中补黑边到 720p） |
 | `OWK_INTRO_SEC` / `OWK_OUTRO_SEC` | `2` / `2` | 片头片尾时长（秒） |
 | `OWK_LEADIN_SEC` | `5` | 每首歌开头“预备唱”提示时长（秒，带逐点高亮点） |
-| `OWK_MV_SOURCE` | `demo` | MV 源：当前为 `demo`（占位生成）；接入真实源后在 `NewMVSource` 中注册 |
-| `OWK_LYRIC_SOURCE` | `demo` | 歌词源：当前为 `demo`（演示歌词）；接入真实源后在 `NewLyricSource` 中注册 |
+| `OWK_MV_SOURCE` | `bilibili` | MV 源：`bilibili` = B 站免登录 720P 解析（DASH 选择 ≤720P、H.264 优先，非签名接口失败回退 WBI）；`demo` = ffmpeg 占位视频 |
+| `OWK_SEARCH_SOURCE` | 随 MV 源 | 搜索源：`bilibili`（B 站搜索接口，非签名失败回退 WBI）或 `demo`；未设置时 MV 源为 demo 则 demo，否则 bilibili |
+| `OWK_LYRIC_SOURCE` | `demo` | 歌词源：当前只有 `demo`（仅对演示曲库生成歌词；真实 B 站视频暂无歌词，成片按无歌词合成）。Fuyu 歌词实现已克隆到 `~/date/Fuyu` 供后续探索，尚未接入 |
 
 ## 架构
 
@@ -67,7 +68,7 @@ go build -o owk . && ./owk
 - 首次访问 `/mobile/` 时服务端下发 `owk_cid` Cookie 并分配递增编号（控制端 #1、#2 …）；Cookie->编号映射持久化在 `data/state.json`，重启后仍是同一个控制端。
 - 每个控制端通过独立 WebSocket 长连接（`/ws/mobile`）接收服务端下发的完整状态；**页面本身不维护应用状态机**：Tab、搜索词、结果、打开的歌曲、歌词预览选择、播放控制全部是发事件给服务端，由服务端更新状态再推送回来。
 - 三个 Tab：
-  - **搜索**：搜索栏；空查询返回全部演示歌曲。**“点过”的歌曲会在匹配结果中置顶**（最近点过在前），点击置顶卡片直接加入播放队列，点“详情”进入歌曲页。
+  - **搜索**：搜索栏实时搜索（默认走 B 站搜索，服务端异步请求，搜索中会显示状态）；空查询显示点过的歌曲/历史。**“点过”的歌曲会在匹配结果中置顶**（最近点过在前），点击置顶卡片直接加入播放队列，点“详情”进入歌曲页。真实 B 站结果只有元信息（标题/UP 主/时长），点开详情后由服务端下载 720P 原始 MV。
   - **歌曲详情**：上方是 MV 预览（原始 MV，本地播放）；下方每个歌词来源都有独立卡片，卡片内直接显示该来源解析后的动态滚动歌词（当前句居左 + 下一句居右、逐词高亮跟随上方 MV 时间轴），所有来源同时显示便于直接对比；每张卡片可“使用此歌词”（全局生效），也可“自动选择最优”。
   - **播放列表**：展示队列、当前播放项、每首歌的预处理状态（排队中/处理中阶段/已合成/失败），可播放/移除/清空。**当前歌曲在播放结束或被切歌（下一首/上一首/点击其他歌）时会自动从播放列表移除**（重播当前歌不移除）。
   - **控制**：当前歌曲、进度条（可拖动 seek，时间轴是包含片头片尾的成片时间轴）、上一首/播放暂停/下一首；MV 未连接或等待按键时会有提示。
@@ -91,7 +92,8 @@ go build -o owk . && ./owk
 
 - 播放列表变化时，自动预处理**前 3 首**（`ensureTopLocked`）：生成原始 MV -> 生成 ASS 歌词字幕 -> 合成（缩放居中 720p + 放大歌词烧录 + 半透明二维码）-> 动态生成片头/片尾 -> 拼接 -> 产出 `data/media/final/<songId>.mp4`。并发上限 2，阶段状态实时推送到控制端。
 - **动态片头/片尾**：各 2 秒（`OWK_INTRO_SEC` / `OWK_OUTRO_SEC`，默认 2），都由 ffmpeg 按当前歌曲与播放列表上下文生成：片头显示“当前播放”歌名 + 播放列表前 5 首；片尾显示“即将播放 <下一首>”或“无下一首”+ 播放列表前 5 首；两者右上角都带半透明二维码（透明度 0.6）。播放列表上下文（从前歌曲开始的前 5 首 + 下一首）会进入成片缓存键，变化时自动重合成；正常顺序播放时前一首先移除不会使下一首已预合成的上下文失效。
-- 打开搜索详情时按需生成原始 MV（`data/media/mv/<songId>.mp4`）作为手机端上方预览（原始 MV 不经过任何成片合成、无片头片尾/歌词/二维码）。
+- 打开搜索详情时按需获取原始 MV（`data/media/mv/<songId>.mp4`）作为手机端上方预览（不经过任何成片合成、无片头片尾/歌词/二维码）：demo 歌曲用 ffmpeg 占位生成，B 站歌曲（bvid）走免登录 720P 解析下载并 ffmpeg 混流音视频。
+- 真实 B 站歌曲暂无歌词源时使用内部哨兵 `__none__` 合成：MV 正常烧录二维码/片头片尾，但不烧录歌词、不显示预备唱；后续接入歌词源后会自动走正常逐词流程。
 - 歌词时间轴只相对 MV 片段（`offsetMs`），不加片头时长：片头是在 MV 之前通过 concat 拼接的，因此成片里歌词自动随 MV 延后。ASS 使用 `\kf` 逐词卡拉 OK 高亮，歌词字号已放大（当前句约 65px@720p）。
 - **歌词版式**：成片内采用常见的左右两行排列——当前句在画面左上方（放大的逐词卡拉 OK 高亮），下一句在右下方（灰色预览）；控制端详情中每个歌词来源卡片内也用同样的左右两行排列同步预览。
 - 成片时长约 `片头 + MV + 片尾`；播放位置、seek 均为成片时间轴。
@@ -102,6 +104,7 @@ go build -o owk . && ./owk
 ```
 main.go        启动入口
 config.go      配置与环境变量
+bilibili.go    B 站免登录搜索 + 720P 取流（view/playurl/WBI，参考 vidlink）
 model.go       Word / LyricLine / LyricTrack / Song、歌词排序/对齐/预备唱
 segment.go     自动分词（词典 + DP）
 catalog.go     歌曲目录、搜索、演示歌词生成
@@ -120,7 +123,7 @@ data/          运行时生成（被 .gitignore 忽略）
 
 ## 数据与持久化
 
-- `data/state.json`：控制端 Cookie->编号、播放列表、每首歌的歌词选择、点过历史（置顶用）。
+- `data/state.json`：控制端 Cookie->编号、播放列表、每首歌的歌词选择、点过历史（置顶用）、引用的真实歌曲元信息（B 站 bvid 的标题/UP 主/时长等，重启后播放列表仍可解析）。
 - `data/media/mv/<id>.mp4`：原始演示 MV 缓存；`final/<id>.mp4 + <id>.json`：成片及 sidecar（歌词来源 ID、合成上下文 key、时长），重启后已合成且歌词来源仍匹配的成片直接复用。
 - 重启后播放器回到 idle（播放列表和状态保留），控制端编号/Cookie 不变。
 - 服务端无鉴权（局域网信任模型）；如需公网暴露请自行加反向代理与访问控制。
@@ -146,4 +149,10 @@ type LyricSource interface {
 
 - `MVSource.FetchMV`：把歌曲原始 MV（不含歌词/二维码/片头片尾）写入 `outPath`，媒体模块负责缓存与后续合成。当前 `demo` 用 ffmpeg 生成彩屏+音调占位 MV。
 - `LyricSource.FetchLyrics`：返回该歌曲的全部候选歌词来源（含逐行/逐字时间轴、偏移）；缺失逐字时由 `SegmentText` 自动分词并分配时长，排序/自动选择/全局选择逻辑不变。
-- 注册位置：`NewMVSource(cfg)` / `NewLyricSource(cfg)`（`sources.go`）；环境变量 `OWK_MV_SOURCE`、`OWK_LYRIC_SOURCE` 选择具体源（未知值回退 `demo`）。
+- 注册位置：`NewMVSource(cfg)` / `NewSearchSource(cfg, cat)` / `NewLyricSource(cfg)`（`sources.go`）；环境变量 `OWK_MV_SOURCE`、`OWK_SEARCH_SOURCE`、`OWK_LYRIC_SOURCE` 选择具体源。
+- **已接入的 B 站实现**（`bilibili.go`，参考 `~/date/vidlink/internal/extract/bilibili`）：
+  - 搜索：`x/web-interface/search/type`（非签名，风控/失败自动回退 `x/web-interface/wbi/search/type` + WBI 签名）；
+  - MV：`x/web-interface/view` 取 cid → `x/player/playurl?qn=64&fnval=4048&try_look=1`（非签名，失败回退 WBI）；从 DASH 中只选 `高度 ≤720P` 的视频流（同高度 H.264 优先、再按码率），选最佳音频，下载后 ffmpeg `-c copy` 混流为 MP4；未配置任何 Cookie；
+  - WBI 密钥来自 `x/web-interface/nav`（匿名也可获取 `wbi_img`），带 6 小时内存缓存；
+  - 搜索/原始 MV 结果按歌曲 `Source` 字段路由，旧 demo 歌曲与 B 站歌曲可在同一列表共存。
+- **Fuyu 歌词探索结论（尚未接入）**：已在 `~/date/Fuyu` 克隆；其歌词核心在 `src/desktop/tauri/crates/fuyu-kernel/src/lyrics`（约 4k 行 Rust）与 `src/fuyu/plugins/lyrics`，支持本地 `.lrc`/`.ttml`、酷狗缓存、LRCLIB/网易云/QQ/酷狗/Apple Music 等来源，含 QRC/KRC 加密解码、逐字时间轴、翻译、繁简匹配与 2000 条缓存（未命中缓存 24h）。后续可按本项目的 `LyricSource` 接口适配。

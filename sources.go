@@ -19,13 +19,82 @@ type LyricSource interface {
 	FetchLyrics(ctx context.Context, song *Song) ([]LyricTrack, error)
 }
 
-func NewMVSource(cfg Config) MVSource {
-	switch strings.ToLower(strings.TrimSpace(cfg.MVSource)) {
-	case "", "demo":
-		return demoMVSource{cfg: cfg}
+// SearchSource 是搜索来源。返回的 SearchResult 交给 Core 注册进 Catalog。
+type SearchSource interface {
+	Name() string
+	Search(ctx context.Context, query string, page int) ([]SearchResult, error)
+}
+
+type demoSearchSource struct {
+	cat *Catalog
+}
+
+func (demoSearchSource) Name() string { return "demo" }
+
+func (s demoSearchSource) Search(ctx context.Context, query string, page int) ([]SearchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.cat.Search(query), nil
+}
+
+type bilibiliSearchSource struct {
+	client *biliClient
+}
+
+func (*bilibiliSearchSource) Name() string { return "bilibili" }
+
+func (s *bilibiliSearchSource) Search(ctx context.Context, query string, page int) ([]SearchResult, error) {
+	return s.client.Search(ctx, query, page)
+}
+
+func NewSearchSource(cfg Config, cat *Catalog) SearchSource {
+	switch strings.ToLower(strings.TrimSpace(cfg.SearchSource)) {
+	case "demo":
+		return demoSearchSource{cat: cat}
+	case "", "bilibili":
+		return &bilibiliSearchSource{client: newBiliClient(cfg)}
 	default:
-		log.Printf("[owk] 未知 MV 源 %q，回退 demo", cfg.MVSource)
-		return demoMVSource{cfg: cfg}
+		log.Printf("[owk] 未知搜索源 %q，回退 bilibili", cfg.SearchSource)
+		return &bilibiliSearchSource{client: newBiliClient(cfg)}
+	}
+}
+
+// routingMVSource 根据歌曲的 Source 字段路由到具体 MV 源；未标注时使用默认源。
+// 这样旧的 demo 歌曲与新的 B 站歌曲可以在同一个播放列表共存。
+type routingMVSource struct {
+	def  string
+	demo MVSource
+	bili MVSource
+}
+
+func (r routingMVSource) Name() string { return r.def }
+
+func (r routingMVSource) FetchMV(ctx context.Context, song *Song, outPath string) error {
+	src := song.Source
+	if src == "" {
+		src = r.def
+	}
+	if src == "demo" {
+		return r.demo.FetchMV(ctx, song, outPath)
+	}
+	if src == "bilibili" {
+		return r.bili.FetchMV(ctx, song, outPath)
+	}
+	return r.demo.FetchMV(ctx, song, outPath)
+}
+
+func NewMVSource(cfg Config) MVSource {
+	demo := demoMVSource{cfg: cfg}
+	bili := bilibiliMVSource{cfg: cfg, client: newBiliClient(cfg)}
+	switch strings.ToLower(strings.TrimSpace(cfg.MVSource)) {
+	case "demo":
+		return demo
+	case "", "bilibili":
+		return routingMVSource{def: "bilibili", demo: demo, bili: bili}
+	default:
+		log.Printf("[owk] 未知 MV 源 %q，回退 bilibili", cfg.MVSource)
+		return routingMVSource{def: "bilibili", demo: demo, bili: bili}
 	}
 }
 

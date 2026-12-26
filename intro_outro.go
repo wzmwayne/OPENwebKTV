@@ -34,6 +34,8 @@ func genIntroOutroCard(cfg Config, qrPath, workDir, outPath string, durMs int64,
 		}
 		return file, nil
 	}
+	label = sanitizeDisplayText(label)
+	title = sanitizeDisplayText(title)
 	brandFile, err := writeTxt("brand", "OPENwebKTV")
 	if err != nil {
 		return err
@@ -56,14 +58,11 @@ func genIntroOutroCard(cfg Config, qrPath, workDir, outPath string, durMs int64,
 	if len(list) > 5 {
 		list = list[:5]
 	}
-	items := make([]string, 0, len(list))
-	for i, t := range list {
-		file, err := writeTxt("item"+strconv.Itoa(i), fmt.Sprintf("%d. %s", i+1, t))
-		if err != nil {
-			return err
-		}
-		items = append(items, file)
+	cleanList := make([]string, 0, len(list))
+	for _, t := range list {
+		cleanList = append(cleanList, sanitizeDisplayText(t))
 	}
+	list = cleanList
 	font := "font='" + cfg.AssFont + "'"
 	if cfg.FontFile != "" {
 		font = "fontfile='" + cfg.FontFile + "'"
@@ -78,6 +77,29 @@ func genIntroOutroCard(cfg Config, qrPath, workDir, outPath string, durMs int64,
 	// 标题较长时缩小字号，避免压到右上角二维码
 	if n := len([]rune(title)); n > 12 {
 		titleSize = cfg.Height / 18
+	}
+	qrSize := cfg.Height / 4
+	if qrSize < 80 {
+		qrSize = 80
+	}
+	pad := cfg.Height / 30
+	if pad < 12 {
+		pad = 12
+	}
+	availTitle := cfg.Width - x - qrSize - 4*pad
+	title = fitDisplayText(title, availTitle, titleSize)
+	if err := os.WriteFile(filepath.Join(workDir, titleFile), []byte(title), 0o644); err != nil {
+		return err
+	}
+	availItem := cfg.Width - (x + cfg.Width/48) - 2*pad
+	items := make([]string, 0, len(list))
+	for i, t := range list {
+		lineText := fitDisplayText(sanitizeDisplayText(fmt.Sprintf("%d. %s", i+1, t)), availItem, itemSize)
+		file, err := writeTxt("item"+strconv.Itoa(i), lineText)
+		if err != nil {
+			return err
+		}
+		items = append(items, file)
 	}
 	durSec := fmt.Sprintf("%.3f", float64(durMs)/1000)
 	fadeOut := float64(durMs)/1000 - 0.3
@@ -94,14 +116,6 @@ func genIntroOutroCard(cfg Config, qrPath, workDir, outPath string, durMs int64,
 		fmt.Fprintf(&chain, ",drawtext=%s:textfile=%s:fontcolor=0xE6E6E6:fontsize=%d:x=%d:y=%d", font, file, itemSize, x+cfg.Width/48, itemY+i*itemStep)
 	}
 	fmt.Fprintf(&chain, ",fade=t=in:st=0:d=0.2,fade=t=out:st=%.3f:d=0.3[base]", fadeOut)
-	qrSize := cfg.Height / 4
-	if qrSize < 80 {
-		qrSize = 80
-	}
-	pad := cfg.Height / 30
-	if pad < 12 {
-		pad = 12
-	}
 	fmt.Fprintf(&chain, ";[2:v]format=rgba,scale=%d:%d,colorchannelmixer=aa=%s[q];[base][q]overlay=W-w-%d:%d,format=yuv420p[v]",
 		qrSize, qrSize, qrOverlayAlpha, pad, pad)
 	args := []string{
