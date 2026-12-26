@@ -108,7 +108,7 @@ func NewMedia(cfg Config, cat *Catalog, notify func(string)) (*Media, error) {
 		rawGen:          make(map[string]int),
 		final:           make(map[string]*FinalState),
 		gen:             make(map[string]int),
-		sem:             make(chan struct{}, 2),
+		sem:             make(chan struct{}, 5),
 		mvDir:           mvDir,
 		finalDir:        finalDir,
 		assetsDir:       assetsDir,

@@ -533,6 +533,7 @@ func TestRefreshLyricsClearsCardsAndCache(t *testing.T) {
 	ctl := &Ctl{ID: 1, State: CtlState{DetailSong: song.ID}, conns: map[*wsClient]struct{}{}}
 	core.mu.Lock()
 	core.autoLyricSel[song.ID] = "src-a-word"
+	core.lyricOrder[song.ID] = []string{"src-a-word"}
 	core.handleRefreshLyricsLocked(ctl, song.ID)
 	if src.invalidated != song.ID || src.invPage != songPageNumber(song) {
 		t.Fatalf("cache not invalidated: %q page %d", src.invalidated, src.invPage)
@@ -542,6 +543,9 @@ func TestRefreshLyricsClearsCardsAndCache(t *testing.T) {
 	}
 	if _, ok := core.autoLyricSel[song.ID]; ok {
 		t.Fatalf("auto selection should be reset on refresh")
+	}
+	if _, ok := core.lyricOrder[song.ID]; ok {
+		t.Fatalf("lyric order should be reset on refresh")
 	}
 	det := core.detailViewLocked(ctl)
 	if len(det.Options) != 0 || det.LyricStatus != "loading" {
@@ -594,5 +598,73 @@ func TestNoLyricsSelection(t *testing.T) {
 	core.lyricState[song.ID] = "loading"
 	if !core.prepareLyricsForComposeLocked(song) {
 		t.Fatalf("no-lyrics selection should not wait for lyric loading")
+	}
+}
+
+func TestLyricOrderFrozenAfterFirstSort(t *testing.T) {
+	cfg := testConfig(t)
+	core, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTestSongs(core)
+	song := core.cat.Get("test-01")
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	core.desiredTrackIDLocked(song)
+	before := append([]string(nil), core.lyricOrder[song.ID]...)
+	if len(before) == 0 {
+		t.Fatal("order not captured")
+	}
+	// 让另一个来源在重新排序时胜出，验证卡片顺序不变
+	song.Track("src-a-word").OffsetMs += 6000
+	if got := rankLyrics(song)[0].Track.ID; got == before[0] {
+		t.Fatalf("test setup: pure ranking did not change, got %q", got)
+	}
+	ranked := core.orderedRankedLocked(song)
+	for i, r := range ranked {
+		if r.Track.ID != before[i] || r.Rank != i+1 {
+			t.Fatalf("order changed after offset: got %+v want %v", r, before)
+		}
+	}
+}
+
+func TestNoLyricsCardAtBottom(t *testing.T) {
+	cfg := testConfig(t)
+	core, err := NewCore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTestSongs(core)
+	song := core.cat.Get("test-01")
+	song.Pages = []MVPage{{Page: 1, DurationMs: song.DurationMs}}
+	song.Page = 1
+	ctl := &Ctl{ID: 1, State: CtlState{DetailSong: song.ID}}
+	core.mu.Lock()
+	core.lyricSel[song.ID] = noLyricsTrackID
+	det := core.detailViewLocked(ctl)
+	core.mu.Unlock()
+	if det == nil || len(det.Options) == 0 {
+		t.Fatalf("detail options empty")
+	}
+	last := det.Options[len(det.Options)-1]
+	if last.ID != noLyricsTrackID || last.Kind != "none" || !last.Selected {
+		t.Fatalf("no-lyrics card should be last and selected: %+v", last)
+	}
+}
+
+func TestPrepareDisplayShowsDownloadStage(t *testing.T) {
+	song := &Song{ID: "test-raw", Title: "raw", DurationMs: 10000, Source: "bilibili",
+		Lyrics: []LyricTrack{{ID: "t", Kind: "line", Lines: []LyricLine{{Start: 0, End: 1000, Text: "x"}}}}}
+	m := &Media{raw: map[string]*RawState{song.ID: {SongID: song.ID, Status: "processing", Stage: "下载视频流", Progress: 50}}}
+	c := &Core{media: m, lyricSel: map[string]string{}, lyricState: map[string]string{}}
+	status, stage, progress := c.prepareDisplayLocked(song, FinalState{Status: "pending", Stage: "排队中"})
+	if status != "processing" || stage != "下载视频流" || progress != 15 {
+		t.Fatalf("download stage not shown: %q %q %d", status, stage, progress)
+	}
+	m.raw[song.ID] = &RawState{SongID: song.ID, Status: "ready", Stage: "完成", Progress: 100}
+	status, stage, progress = c.prepareDisplayLocked(song, FinalState{Status: "pending", Stage: "排队中"})
+	if status != "pending" || stage != "排队中" || progress != 0 {
+		t.Fatalf("queued state should stay pending: %q %q %d", status, stage, progress)
 	}
 }

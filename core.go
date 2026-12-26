@@ -170,6 +170,7 @@ type persistState struct {
 	Playlist     []string                    `json:"playlist"`
 	LyricSel     map[string]string           `json:"lyricSel"`
 	AutoLyricSel map[string]string           `json:"autoLyricSel,omitempty"`
+	LyricOrder   map[string][]string         `json:"lyricOrder,omitempty"`
 	LyricOffsets map[string]map[string]int64 `json:"lyricOffsets,omitempty"`
 	History      []string                    `json:"history,omitempty"`
 	Songs        map[string]persistedSong    `json:"songs,omitempty"`
@@ -193,6 +194,7 @@ type Core struct {
 	playlist     []string
 	lyricSel     map[string]string
 	autoLyricSel map[string]string
+	lyricOrder   map[string][]string
 	lyricOffsets map[string]map[string]int64
 	history      []string
 
@@ -233,6 +235,7 @@ func NewCore(cfg Config) (*Core, error) {
 		tokens:        map[string]int{},
 		lyricSel:      map[string]string{},
 		autoLyricSel:  map[string]string{},
+		lyricOrder:    map[string][]string{},
 		lyricOffsets:  map[string]map[string]int64{},
 		ctls:          map[int]*Ctl{},
 		mvConns:       map[*wsClient]struct{}{},
@@ -280,6 +283,9 @@ func (c *Core) loadState() {
 	}
 	if st.AutoLyricSel != nil {
 		c.autoLyricSel = st.AutoLyricSel
+	}
+	if st.LyricOrder != nil {
+		c.lyricOrder = st.LyricOrder
 	}
 	if st.LyricOffsets != nil {
 		c.lyricOffsets = st.LyricOffsets
@@ -333,6 +339,9 @@ func (c *Core) saveLocked() {
 	for id := range c.autoLyricSel {
 		ids[id] = true
 	}
+	for id := range c.lyricOrder {
+		ids[id] = true
+	}
 	for id := range c.lyricOffsets {
 		ids[id] = true
 	}
@@ -359,6 +368,7 @@ func (c *Core) saveLocked() {
 		Playlist:     c.playlist,
 		LyricSel:     c.lyricSel,
 		AutoLyricSel: c.autoLyricSel,
+		LyricOrder:   c.lyricOrder,
 		LyricOffsets: c.lyricOffsets,
 		History:      c.history,
 		Songs:        songs,
@@ -572,13 +582,60 @@ func (c *Core) desiredTrackIDLocked(song *Song) string {
 	return tr.ID
 }
 
+// orderedRankedLocked 返回首次排序后固定下来的歌词来源顺序。手动调整偏移只更新时间差数据，
+// 不会改变卡片顺序和序号；刷新歌词或切换分P时会清空该顺序并重新排序。
+func (c *Core) orderedRankedLocked(song *Song) []rankedTrack {
+	if song == nil || len(song.Lyrics) == 0 {
+		if song != nil && c.lyricOrder != nil {
+			delete(c.lyricOrder, song.ID)
+		}
+		return nil
+	}
+	ranked := rankLyrics(song)
+	if order := c.lyricOrder[song.ID]; len(order) == len(ranked) {
+		byID := make(map[string]rankedTrack, len(ranked))
+		for _, r := range ranked {
+			byID[r.Track.ID] = r
+		}
+		out := make([]rankedTrack, 0, len(order))
+		used := make(map[string]bool, len(order))
+		ok := true
+		for _, id := range order {
+			r, exists := byID[id]
+			if !exists || used[id] {
+				ok = false
+				break
+			}
+			used[id] = true
+			out = append(out, r)
+		}
+		if ok && len(out) == len(ranked) {
+			for i := range out {
+				out[i].Rank = i + 1
+			}
+			return out
+		}
+	}
+	ids := make([]string, len(ranked))
+	for i := range ranked {
+		ranked[i].Rank = i + 1
+		ids[i] = ranked[i].Track.ID
+	}
+	if c.lyricOrder == nil {
+		c.lyricOrder = map[string][]string{}
+	}
+	c.lyricOrder[song.ID] = ids
+	c.saveLocked()
+	return ranked
+}
+
 // resolveTrackLocked 解析歌曲当前使用的歌词来源：显式选择优先；自动最优一旦决定就固定下来，
 // 之后手动调整偏移或卡片排序变化都不会改变，直到刷新歌词/切换分P/自动来源失效。
 func (c *Core) resolveTrackLocked(song *Song) (*LyricTrack, []rankedTrack) {
 	if song == nil {
 		return nil, nil
 	}
-	ranked := rankLyrics(song)
+	ranked := c.orderedRankedLocked(song)
 	if sel := c.lyricSel[song.ID]; sel != "" {
 		if sel == noLyricsTrackID {
 			return nil, ranked
@@ -854,6 +911,7 @@ func (c *Core) handleSelectPageLocked(ctl *Ctl, songID string, page int) {
 	}
 	delete(c.lyricSel, song.ID)
 	delete(c.autoLyricSel, song.ID)
+	delete(c.lyricOrder, song.ID)
 	delete(c.lyricState, song.ID)
 	delete(c.lyricAt, song.ID)
 	song.Lyrics = nil
@@ -966,12 +1024,43 @@ func (c *Core) prepareLyricsForComposeLocked(song *Song) bool {
 
 func (c *Core) ensureTopLocked() {
 	n := len(c.playlist)
-	if n > 3 {
-		n = 3
+	if n > 5 {
+		n = 5
 	}
 	for i := 0; i < n; i++ {
 		c.ensureFinalAtLocked(i)
 	}
+}
+
+// prepareDisplayLocked 把准备阶段映射成实际正在执行的动作：
+// 原始 MV 下载 / 获取歌词 / 合成等；真正只在等待并发槽时才显示“排队中”。
+func (c *Core) prepareDisplayLocked(song *Song, fs FinalState) (status, stage string, progress int) {
+	status, stage, progress = "pending", "排队中", 0
+	if song == nil {
+		return
+	}
+	if fs.Status == "processing" {
+		status, stage, progress = "processing", fs.Stage, fs.Progress
+		if stage == "" {
+			stage = "处理中"
+		}
+	}
+	raw := c.media.RawState(song.ID)
+	if raw.Status == "processing" && (status == "pending" || stage == "排队中" || stage == "准备素材" || stage == "") {
+		status = "processing"
+		if raw.Stage != "" {
+			stage = raw.Stage
+		} else {
+			stage = "获取原始 MV"
+		}
+		progress = raw.Progress * 30 / 100
+	}
+	lyricsLoading := len(song.Lyrics) == 0 && c.lyricSel[song.ID] != noLyricsTrackID &&
+		(c.lyricState[song.ID] == "" || c.lyricState[song.ID] == "loading")
+	if lyricsLoading && status == "pending" {
+		status, stage, progress = "processing", "获取歌词", 0
+	}
+	return
 }
 
 func (c *Core) playerViewLocked() PlayerView {
@@ -1001,17 +1090,13 @@ func (c *Core) playerViewLocked() PlayerView {
 				FinalURL: c.loadedURL,
 			}
 			if c.status == "preparing" {
-				if len(song.Lyrics) == 0 && (c.lyricState[song.ID] == "" || c.lyricState[song.ID] == "loading") {
-					pv.PrepareStage = "获取歌词"
-					pv.PrepareProgress = 0
-				} else {
-					fs := c.media.FinalState(song.ID)
-					pv.PrepareStage = fs.Stage
-					if pv.PrepareStage == "" {
-						pv.PrepareStage = "准备中"
-					}
-					pv.PrepareProgress = fs.Progress
+				fs := c.media.FinalState(song.ID)
+				_, stage, progress := c.prepareDisplayLocked(song, fs)
+				if stage == "" {
+					stage = "准备中"
 				}
+				pv.PrepareStage = stage
+				pv.PrepareProgress = progress
 			}
 		}
 	}
@@ -1029,20 +1114,17 @@ func (c *Core) playlistViewLocked() []PlaylistView {
 		ctx := c.composeContextAtLocked(i)
 		fs := c.media.FinalState(id)
 		status, stage, errStr, finalDur, progress := "pending", "排队中", "", int64(0), 0
-		if len(song.Lyrics) == 0 {
-			if lst := c.lyricState[id]; lst == "" || lst == "loading" {
-				stage = "获取歌词"
+		matched := fs.TrackID == desired && desired != "" && fs.ContextKey == ctx.Key
+		if matched && fs.Status == "ready" {
+			status, stage, finalDur, progress = "ready", "完成", fs.DurMs, 100
+		} else if matched && fs.Status == "failed" {
+			status, stage, errStr, progress = "failed", "失败", fs.Error, 0
+		} else {
+			useFS := FinalState{}
+			if matched {
+				useFS = fs
 			}
-		}
-		if fs.TrackID == desired && desired != "" && fs.ContextKey == ctx.Key {
-			switch fs.Status {
-			case "ready":
-				status, stage, finalDur, progress = "ready", "完成", fs.DurMs, 100
-			case "processing", "pending":
-				status, stage, progress = fs.Status, fs.Stage, fs.Progress
-			case "failed":
-				status, stage, errStr, progress = "failed", "失败", fs.Error, 0
-			}
+			status, stage, progress = c.prepareDisplayLocked(song, useFS)
 		}
 		out = append(out, PlaylistView{
 			Index:       i,
@@ -1108,6 +1190,14 @@ func (c *Core) detailViewLocked(ctl *Ctl) *DetailView {
 		if lyricStatus == "" {
 			lyricStatus = "idle"
 		}
+	}
+	if lyricStatus != "loading" && lyricStatus != "idle" {
+		options = append(options, LyricOption{
+			ID:       noLyricsTrackID,
+			Source:   "无歌词",
+			Kind:     "none",
+			Selected: selectedID == noLyricsTrackID,
+		})
 	}
 	dv := &DetailView{
 		SongID:           song.ID,
@@ -1730,8 +1820,10 @@ func (c *Core) handleRefreshLyricsLocked(ctl *Ctl, songID string) {
 	c.media.InvalidateFinal(song.ID)
 	song.Lyrics = nil
 	delete(c.autoLyricSel, song.ID)
+	delete(c.lyricOrder, song.ID)
 	delete(c.lyricState, song.ID)
 	c.lyricState[song.ID] = "loading"
+	c.saveLocked()
 	c.lyricAt[song.ID] = time.Now()
 	for _, ct := range c.ctls {
 		if ct.State.DetailSong == song.ID {

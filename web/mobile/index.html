@@ -40,14 +40,11 @@
   .lyric-scroller { min-height: 4.5rem; height: auto; overflow: hidden; padding: var(--mdst-space-2); display: flex; flex-direction: column; justify-content: center; gap: 0.35rem; position: relative; }
   .option-lyrics { margin-top: var(--mdst-space-2); border-top: var(--mdst-border-width) solid var(--mdst-color-border); }
   .lyric-line { display: none; font-size: 1rem; line-height: 1.4; color: var(--mdst-color-muted); overflow-wrap: anywhere; }
-  .lyric-line.active, .lyric-line.next { display: block; font-size: 1rem; line-height: 1.4; font-weight: 600; animation: lyric-in 160ms ease-out; }
+  .lyric-line.active, .lyric-line.next { display: block; font-size: 1rem; line-height: 1.4; font-weight: 600; }
   .lyric-line.active { color: var(--mdst-color-fg); }
   .lyric-line.next { color: var(--mdst-color-muted); }
   .lyric-line.gap { color: var(--mdst-color-muted); }
   .lyric-line.gap .lyric-word { color: inherit !important; }
-  .lyric-line.align-left { align-self: flex-start; text-align: left; }
-  .lyric-line.align-right { align-self: flex-end; text-align: right; }
-  @keyframes lyric-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   .lyric-word { color: inherit; }
   .lyric-line.active .lyric-word { color: var(--mdst-color-muted); }
   .lyric-line.active .lyric-word.sung { color: var(--mdst-color-fg); }
@@ -73,11 +70,12 @@
   .offset-buttons { display: flex; gap: var(--mdst-space-1); flex-wrap: wrap; }
   .offset-buttons .mdst-button { flex: 1 1 0; min-width: 0; padding-left: 0.3rem; padding-right: 0.3rem; }
   .offset-note { font-size: var(--mdst-text-xs); color: var(--mdst-color-muted); }
-  .detail-actions { display: flex; margin-top: var(--mdst-space-1); }
+  #detailRoot { padding-bottom: 4.5rem; }
+  .detail-actions { position: fixed; left: 0; right: 0; bottom: calc(3.9rem + env(safe-area-inset-bottom)); z-index: 45; display: flex; justify-content: center; margin: 0; padding: var(--mdst-space-2) var(--mdst-space-3); background: var(--mdst-color-bg); border-top: var(--mdst-border-width) solid var(--mdst-color-border); }
   .page-selector { display: flex; align-items: center; gap: var(--mdst-space-2); margin-top: var(--mdst-space-3); }
   .page-selector.hidden { display: none !important; }
   .page-selector select { flex: 1; min-width: 0; }
-  .detail-actions .mdst-button { width: 100%; }
+  .detail-actions .mdst-button { width: 100%; max-width: 56rem; }
   .playlist-item.current { background: var(--mdst-color-subtle); }
   .playlist-body { display: flex; align-items: flex-start; gap: var(--mdst-space-3); }
   .playlist-index { font-family: var(--mdst-font-mono); color: var(--mdst-color-muted); font-size: var(--mdst-text-sm); min-width: 1.5rem; padding-top: 0.15rem; }
@@ -153,7 +151,6 @@
           <div class="section-actions">
             <button id="refreshLyricsBtn" type="button" class="mdst-button mdst-button--sm">刷新</button>
             <button id="autoBtn" type="button" class="mdst-button mdst-button--sm">自动选择最优</button>
-            <button id="noLyricsBtn" type="button" class="mdst-button mdst-button--sm">无歌词</button>
           </div>
         </div>
         <div id="lyricOptions" class="option-list"></div>
@@ -169,7 +166,7 @@
           <h2 class="section-title">播放列表 <span id="playlistCount" class="mdst-muted section-count"></span></h2>
           <button id="clearPlaylistBtn" type="button" class="mdst-button mdst-button--sm mdst-danger">清空</button>
         </div>
-        <div class="hint-line mdst-muted">前 3 首会自动预处理成片（片头 + 歌词 + MV + 二维码 + 片尾）。</div>
+        <div class="hint-line mdst-muted">前 5 首会自动预处理成片（片头 + 歌词 + MV + 二维码 + 片尾）。</div>
         <div id="playlistBox" class="playlist-box"></div>
       </div>
     </section>
@@ -233,6 +230,7 @@
   var lastPlayerKey = '';
   var offsetOpen = {};
   var offsetDraggingId = '';
+  var lastLyricsSig = '';
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -418,6 +416,7 @@
       $('detailRoot').classList.add('hidden');
       if (detailSongId !== '') stopPreviewVideo();
       detailSongId = '';
+      lastLyricsSig = '';
       return;
     }
     $('searchRoot').classList.add('hidden');
@@ -464,11 +463,6 @@
     var autoActive = d.selectionSetting === '';
     autoBtn.classList.toggle('mdst-button--solid', autoActive);
     autoBtn.textContent = autoActive ? '自动选择最优（当前）' : '自动选择最优';
-    var noBtn = $('noLyricsBtn');
-    var noSel = d.selectionSetting === '__none__';
-    noBtn.disabled = noSel;
-    noBtn.classList.toggle('mdst-button--solid', noSel);
-    noBtn.textContent = noSel ? '无歌词（当前）' : '无歌词';
     var addBtn = $('addPlaylistBtn');
     addBtn.disabled = !!d.inPlaylist;
     addBtn.textContent = d.inPlaylist ? '已在播放列表中' : '加入播放列表';
@@ -524,13 +518,10 @@
           ol.gap = false;
           if (idx >= 0 && els[idx]) {
             els[idx].classList.add('active');
-            els[idx].classList.add(idx % 2 === 0 ? 'align-left' : 'align-right');
           }
           var nextIdx = idx < 0 ? 0 : idx + 1;
           if (nextIdx >= 0 && nextIdx < els.length) {
             els[nextIdx].classList.add('next');
-            var nextLeft = idx < 0 ? false : (idx % 2 !== 0);
-            els[nextIdx].classList.add(nextLeft ? 'align-left' : 'align-right');
           }
         }
         var gapNow = false;
@@ -578,8 +569,31 @@
     return html;
   }
 
+  function lyricsSignature(d) {
+    var opts = d.options || [];
+    var parts = [d.songId || '', d.page || 1, d.durationMs || 0, d.lyricStatus || '', d.selectionSetting || ''];
+    var openKeys = [];
+    for (var k in offsetOpen) if (offsetOpen[k]) openKeys.push(k);
+    openKeys.sort();
+    parts.push(openKeys.join(','));
+    for (var i = 0; i < opts.length; i++) {
+      var o = opts[i];
+      var ls = o.lines || [];
+      var lineHash = 0;
+      for (var j = 0; j < ls.length; j++) {
+        var ln = ls[j];
+        lineHash = (lineHash * 31 + (Number(ln.start) || 0) + (Number(ln.end) || 0) * 3 + ((ln.text || '').length)) | 0;
+      }
+      parts.push([o.id, o.source, o.kind, o.hasWord, o.offsetMs, o.manualOffsetMs, o.diffMs, o.rank, o.auto, o.selected, ls.length, lineHash].join(','));
+    }
+    return parts.join('|');
+  }
+
   function renderLyricOptions(d) {
     if (offsetDraggingId) return;
+    var sig = lyricsSignature(d);
+    if (sig === lastLyricsSig) return;
+    lastLyricsSig = sig;
     var box = $('lyricOptions');
     if (!d.options || !d.options.length) {
       var msg = '暂无可用歌词来源';
@@ -594,6 +608,19 @@
     var html = '';
     for (var i = 0; i < d.options.length; i++) {
       var o = d.options[i];
+      if (o.kind === 'none') {
+        var noneTags = '<span class="mdst-tag mdst-tag--muted">无歌词</span>';
+        if (o.selected) noneTags += '<span class="mdst-tag mdst-tag--solid">当前使用</span>';
+        html += '<div class="mdst-card lyric-option no-lyrics-option' + (o.selected ? ' selected' : '') + '">' +
+          '<div class="mdst-card__body">' +
+            '<div class="option-head"><div class="option-source">无歌词</div><div class="tag-row">' + noneTags + '</div></div>' +
+            '<div class="option-meta mdst-muted">选择后成片不烧录歌词，只保留 MV、二维码与片头片尾。</div>' +
+          '</div>' +
+          '<div class="mdst-card__footer option-actions">' +
+            '<button type="button" class="mdst-button mdst-button--sm' + (o.selected ? '' : ' mdst-button--solid') + '" data-select="' + esc(o.id) + '"' + (o.selected ? ' disabled' : '') + '>' + (o.selected ? '已选择' : '使用无歌词') + '</button>' +
+          '</div></div>';
+        continue;
+      }
       var tags = '<span class="mdst-tag ' + (o.hasWord ? 'mdst-success' : 'mdst-tag--muted') + '">' + (o.hasWord ? '逐字' : '逐行') + '</span>';
       var diffMs = Number(o.diffMs) || 0;
       if (Math.abs(diffMs) > 60000) {
@@ -644,7 +671,7 @@
         id: opt.id,
         lines: opt.lines || [],
         els: Array.prototype.slice.call(els),
-        active: -1,
+        active: null,
         gap: false
       });
     }
@@ -679,7 +706,7 @@
       }
       var errHtml = it.mediaStatus === 'failed' && it.mediaError ? '<div class="playlist-error">' + esc(it.mediaError) + '</div>' : '';
       var progHtml = '';
-      if (it.mediaStatus === 'processing' || it.mediaStatus === 'pending') {
+      if (it.mediaStatus === 'processing') {
         var prog = Number(it.progress) || 0;
         progHtml = '<div class="item-progress"><progress class="mdst-progress mdst-progress--sm" max="100" value="' + prog + '"></progress><span class="mdst-muted">' + prog + '%</span></div>';
       }
@@ -801,10 +828,6 @@
   $('refreshLyricsBtn').addEventListener('click', function () {
     if (!detailSongId) return;
     send({ type: 'refresh_lyrics', songId: detailSongId });
-  });
-  $('noLyricsBtn').addEventListener('click', function () {
-    if (!detailSongId) return;
-    send({ type: 'select_lyric', songId: detailSongId, sourceId: '__none__' });
   });
   $('addPlaylistBtn').addEventListener('click', function () {
     if (!detailSongId) return;
