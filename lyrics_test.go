@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -154,5 +155,72 @@ func TestNeteaseCreditFilter(t *testing.T) {
 	}
 	if isNeteaseCreditLine("风到这里就是粘") {
 		t.Fatal("normal lyric should not be filtered")
+	}
+}
+
+func TestPresentLinesSkipsLeadInWhenLyricsStartImmediately(t *testing.T) {
+	tr := &LyricTrack{ID: "x", Kind: "line", Lines: []LyricLine{
+		{Start: 0, End: 1000, Text: "第一句"},
+		{Start: 1000, End: 2000, Text: "第二句"},
+	}}
+	lines := presentLines(tr, 5000)
+	if len(lines) != 2 || lines[0].Text != "第一句" {
+		t.Fatalf("lead-in should be skipped when lyrics start immediately: %+v", lines)
+	}
+	tr2 := &LyricTrack{ID: "y", Kind: "line", Lines: []LyricLine{{Start: 6000, End: 7000, Text: "第一句"}}}
+	lines2 := presentLines(tr2, 5000)
+	if len(lines2) != 2 || lines2[0].Text == "" || lines2[1].Text != "第一句" {
+		t.Fatalf("lead-in should be kept when lyrics start later: %+v", lines2)
+	}
+}
+
+func TestExtractQuotedNames(t *testing.T) {
+	raw := "【4K】《发如雪》- 周杰伦 <晴雅集> 「晴天」 『七里香』 “稻香” ‘夜曲’ \"黑色幽默\" '以父之名'"
+	names := extractQuotedNames(raw)
+	joined := strings.Join(names, "|")
+	for _, want := range []string{"发如雪", "晴雅集", "晴天", "七里香", "稻香", "夜曲", "黑色幽默", "以父之名"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("quoted names missing %q: %v", want, names)
+		}
+	}
+	if strings.Contains(joined, "4K") {
+		t.Fatalf("bracket prefix not extracted: %v", names)
+	}
+}
+
+func TestParseAMLLTTML(t *testing.T) {
+	ttml := "<tt xmlns=\"http://www.w3.org/ns/ttml\"><body><div>" +
+		"<p begin=\"00:10.000\" end=\"00:14.000\"><span begin=\"00:10.000\" end=\"00:11.000\">孤</span><span begin=\"00:11.000\" end=\"00:12.000\">勇</span><span begin=\"00:12.000\" end=\"00:14.000\">者</span></p>" +
+		"<p begin=\"00:10.000\" end=\"00:14.000\" ttm:role=\"x-translation\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"><span begin=\"00:10.000\" end=\"00:14.000\">Translation</span></p>" +
+		"</div></body></tt>"
+	lines := parseAMLLTTML([]byte(ttml))
+	if len(lines) != 1 {
+		t.Fatalf("amll lines = %d, want 1: %+v", len(lines), lines)
+	}
+	if lines[0].Text != "孤勇者" || len(lines[0].Words) != 3 || lines[0].Start != 10000 || lines[0].End != 14000 {
+		t.Fatalf("bad amll line: %+v", lines[0])
+	}
+}
+
+func TestParseKRC(t *testing.T) {
+	krc := "[ar:陈奕迅]\n[17518,4956]<0,285,0>Oh <285,407,0>I <692,1542,0>believe\n"
+	lines := parseKRC(krc)
+	if len(lines) != 1 {
+		t.Fatalf("krc lines = %d, want 1: %+v", len(lines), lines)
+	}
+	if lines[0].Start != 17518 || lines[0].Text != "Oh I believe" || len(lines[0].Words) != 3 || lines[0].Words[1].T != 17803 || lines[0].Words[1].D != 407 {
+		t.Fatalf("bad krc line: %+v", lines[0])
+	}
+}
+
+func TestNeRankFallbackSongs(t *testing.T) {
+	q := neQueryMeta{rawTitle: "发如雪", title: "发如雪", artist: "周杰伦"}
+	songs := []neSong{
+		{ID: 1, Name: "发如雪", Ar: []neArtist{{Name: "周杰伦"}}, Dt: 240000},
+		{ID: 2, Name: "发如雪 (钢琴版)", Ar: []neArtist{{Name: "贵族音乐"}}, Dt: 225000},
+	}
+	ranked := neRankFallbackSongs(songs, q, 240000)
+	if len(ranked) != 2 || ranked[0].song.ID != 1 || ranked[0].variantRank != 0 || ranked[1].variantRank != 1 {
+		t.Fatalf("fallback ranking wrong: %+v", ranked)
 	}
 }

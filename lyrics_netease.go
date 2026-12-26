@@ -347,16 +347,17 @@ func neBaseName(s string) string {
 
 var neVariantGroups = [][]string{
 	{"live", "现场", "演唱会"},
-	{"remix", "混音", "dj"},
+	{"remix", "雷米克斯", "混音", "dj"},
 	{"伴奏"},
 	{"纯音乐", "instrumental", "karaoke"},
 	{"cover", "翻唱"},
 	{"钢琴版", "钢琴"},
-	{"女声版", "男声版"},
+	{"女声版", "男声版", "童声版", "童声", "女声", "男声", "学生版"},
 	{"加速", "降调", "慢摇", "sped up", "slowed"},
 	{"片段", "剪辑", "铃声"},
 	{"acoustic", "吉他版", "八音盒"},
 	{"remaster", "remastered", "重制"},
+	{"粤语版", "国语版", "粤语", "国语", "方言版", "特别版", "改编", "网友改编", "网友自制", "自制"},
 }
 
 func neVariantConflict(rawTitle, candName string) bool {
@@ -410,12 +411,13 @@ func neArtistMatches(queryArtist, candArtist string) bool {
 }
 
 type neCandidate struct {
-	song       neSong
-	titleRank  int
-	artistRank int
-	durRank    int
-	diff       int64
-	index      int
+	song        neSong
+	titleRank   int
+	artistRank  int
+	durRank     int
+	variantRank int
+	diff        int64
+	index       int
 }
 
 func neRankSongs(songs []neSong, q neQueryMeta, songDurMs int64) []neCandidate {
@@ -473,6 +475,9 @@ func neRankSongs(songs []neSong, q neQueryMeta, songDurMs int64) []neCandidate {
 		if a.artistRank != b.artistRank {
 			return a.artistRank < b.artistRank
 		}
+		if a.variantRank != b.variantRank {
+			return a.variantRank < b.variantRank
+		}
 		if a.durRank != b.durRank {
 			return a.durRank < b.durRank
 		}
@@ -489,6 +494,138 @@ func neRankSongs(songs []neSong, q neQueryMeta, songDurMs int64) []neCandidate {
 		return a.index < b.index
 	})
 	return out
+}
+
+// neRankFallbackSongs 用于“未找到匹配歌词”后的兜底搜索：放宽艺人/时长/版本限制，
+// 但把艺人匹配、非变体版本、时长接近的排在前面；同一来源可能返回多首候选歌词。
+func neRankFallbackSongs(songs []neSong, q neQueryMeta, songDurMs int64) []neCandidate {
+	rawKey := neCompactKey(q.rawTitle)
+	var out []neCandidate
+	for idx, s := range songs {
+		if s.ID == 0 || strings.TrimSpace(s.Name) == "" {
+			continue
+		}
+		tr, ok := neTitleRank(q.rawTitle, q.title, s.Name)
+		if !ok {
+			continue
+		}
+		candArtist := s.artistNames()
+		artistRank := 1
+		if q.artist != "" && neArtistMatches(q.artist, candArtist) {
+			artistRank = 0
+		} else if ck := neCompactKey(candArtist); ck != "" && strings.Contains(rawKey, ck) {
+			artistRank = 0
+		}
+		variantRank := 0
+		if neVariantConflict(q.rawTitle, s.Name) {
+			variantRank = 1
+		}
+		dur := s.durationMs()
+		diff := int64(-1)
+		durRank := 2
+		if songDurMs > 0 && dur > 0 {
+			diff = abs64(songDurMs - dur)
+			if diff <= 5000 {
+				durRank = 0
+			} else if diff <= 15000 {
+				durRank = 1
+			} else if diff > 60000 {
+				durRank = 3
+			} else {
+				durRank = 2
+			}
+		}
+		out = append(out, neCandidate{song: s, titleRank: tr, artistRank: artistRank, durRank: durRank, variantRank: variantRank, diff: diff, index: idx})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.titleRank != b.titleRank {
+			return a.titleRank < b.titleRank
+		}
+		if a.artistRank != b.artistRank {
+			return a.artistRank < b.artistRank
+		}
+		if a.variantRank != b.variantRank {
+			return a.variantRank < b.variantRank
+		}
+		if a.durRank != b.durRank {
+			return a.durRank < b.durRank
+		}
+		da, db := a.diff, b.diff
+		if da < 0 {
+			da = 1 << 60
+		}
+		if db < 0 {
+			db = 1 << 60
+		}
+		if da != db {
+			return da < db
+		}
+		return a.index < b.index
+	})
+	return out
+}
+
+var neQuotePairs = [][2]string{
+	{"《", "》"}, {"〈", "〉"}, {"<", ">"}, {"＜", "＞"},
+	{"「", "」"}, {"『", "』"}, {"“", "”"}, {"‘", "’"}, {"\"", "\""}, {"'", "'"},
+}
+
+var neNoiseQuoted = map[string]bool{
+	"高清": true, "无损": true, "mv": true, "4k": true, "8k": true, "hi-res": true, "hires": true,
+	"纯音乐": true, "完整版": true, "官方": true, "演唱会": true, "现场": true, "live": true,
+	"伴奏": true, "翻唱": true, "动态歌词": true, "歌词版": true, "1080p": true, "720p": true,
+	"超清": true, "重制": true, "remix": true, "dj": true, "钢琴版": true, "钢琴": true,
+}
+
+// extractQuotedNames 提取标题中被书名号、尖括号、各种引号包裹的名称（用于网易云无匹配时的逐个兜底搜索）。
+func extractQuotedNames(raw string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, pr := range neQuotePairs {
+		rest := raw
+		for len(out) < 8 {
+			i := strings.Index(rest, pr[0])
+			if i < 0 {
+				break
+			}
+			rest = rest[i+len(pr[0]):]
+			j := strings.Index(rest, pr[1])
+			if j < 0 {
+				break
+			}
+			name := strings.TrimSpace(rest[:j])
+			rest = rest[j+len(pr[1]):]
+			if name == "" {
+				continue
+			}
+			runes := []rune(name)
+			if len(runes) < 2 || len(runes) > 60 {
+				continue
+			}
+			key := neCompactKey(name)
+			if key == "" || seen[key] || neNoiseQuoted[strings.ToLower(strings.TrimSpace(name))] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func neCandidateLabel(s neSong) string {
+	name := strings.TrimSpace(s.Name)
+	artist := strings.TrimSpace(s.artistNames())
+	label := name
+	if artist != "" {
+		label = name + " - " + artist
+	}
+	runes := []rune(label)
+	if len(runes) > 40 {
+		label = string(runes[:40]) + "…"
+	}
+	return label
 }
 
 // ---------- 歌词解析 ----------
@@ -733,87 +870,190 @@ func linesHaveWords(lines []LyricLine) bool {
 	return false
 }
 
-func parseNeteaseLyrics(resp *neLyricResp) []LyricTrack {
+func parseNeteaseLyricsFor(resp *neLyricResp, cand neSong, priority int) []LyricTrack {
 	if resp == nil || resp.PureMusic {
 		return nil
 	}
+	label := neCandidateLabel(cand)
 	var tracks []LyricTrack
 	if yLines := parseYRC(resp.YRC.Lyric); len(yLines) > 0 {
-		tracks = append(tracks, LyricTrack{ID: "netease-yrc", Source: "网易云音乐 · 逐字", Kind: "word", Lines: yLines})
+		tracks = append(tracks, LyricTrack{
+			ID: fmt.Sprintf("netease-yrc-%d", cand.ID), Source: "网易云音乐 · 逐字 · " + label,
+			Kind: "word", Priority: priority, Lines: yLines,
+		})
 	}
 	if lLines := parseLRC(resp.LRC.Lyric); len(lLines) > 0 {
 		kind := "line"
-		source := "网易云音乐 · 逐行"
-		id := "netease-lrc"
+		source := "网易云音乐 · 逐行 · " + label
+		id := fmt.Sprintf("netease-lrc-%d", cand.ID)
 		if linesHaveWords(lLines) {
 			kind = "word"
-			source = "网易云音乐 · 逐字（LRC）"
-			id = "netease-lrc-word"
+			source = "网易云音乐 · 逐字（LRC） · " + label
+			id = fmt.Sprintf("netease-lrc-word-%d", cand.ID)
 		}
-		tracks = append(tracks, LyricTrack{ID: id, Source: source, Kind: kind, Lines: lLines})
+		tracks = append(tracks, LyricTrack{ID: id, Source: source, Kind: kind, Priority: priority, Lines: lLines})
 	}
 	return tracks
 }
 
 // ---------- 提供者入口 ----------
 
-func (p *neteaseProvider) Fetch(ctx context.Context, song *Song) ([]LyricTrack, error) {
-	q, keywords := buildNeteaseQuery(song)
-	if len(keywords) == 0 {
-		return nil, nil
-	}
-	var candidates []neCandidate
+func dedupeCandidates(in []neCandidate) []neCandidate {
 	seen := map[int64]bool{}
-	anySearchOK := false
-	var lastErr error
-	for _, kw := range keywords {
-		songs, err := p.search(ctx, kw)
-		if err != nil {
-			lastErr = err
+	out := make([]neCandidate, 0, len(in))
+	for _, c := range in {
+		if c.song.ID == 0 || seen[c.song.ID] {
 			continue
 		}
-		anySearchOK = true
-		for _, c := range neRankSongs(songs, q, song.DurationMs) {
-			if seen[c.song.ID] {
-				continue
-			}
-			seen[c.song.ID] = true
-			candidates = append(candidates, c)
-			if len(candidates) >= 5 {
-				break
-			}
-		}
-		if len(candidates) >= 3 {
+		seen[c.song.ID] = true
+		out = append(out, c)
+	}
+	return out
+}
+
+func (p *neteaseProvider) fetchTracks(ctx context.Context, cands []neCandidate) (tracks []LyricTrack, fetchErr error) {
+	anyLyricOK := false
+	fetched := 0
+	for idx, cand := range cands {
+		if fetched >= 4 {
 			break
 		}
-	}
-	if len(candidates) == 0 {
-		if anySearchOK {
-			return nil, nil
-		}
-		if lastErr != nil {
-			return nil, lastErr
-		}
-		return nil, nil
-	}
-	if len(candidates) > 3 {
-		candidates = candidates[:3]
-	}
-	var fetchErr error
-	anyLyricOK := false
-	for _, c := range candidates {
-		resp, err := p.fetchLyricByID(ctx, c.song.ID)
+		resp, err := p.fetchLyricByID(ctx, cand.song.ID)
 		if err != nil {
 			fetchErr = err
 			continue
 		}
 		anyLyricOK = true
-		if tracks := parseNeteaseLyrics(resp); len(tracks) > 0 {
-			return tracks, nil
+		ts := parseNeteaseLyricsFor(resp, cand.song, idx)
+		// 网易云只有逐行、没有逐字时，尝试 AMLL TTML DB 补充逐字来源（同一网易云 ID）。
+		if !tracksHaveWord(ts) {
+			if amll := p.fetchAMLLTTML(ctx, cand.song.ID); len(amll) > 0 {
+				ts = append(ts, LyricTrack{
+					ID: fmt.Sprintf("amll-%d", cand.song.ID), Source: "AMLL TTML DB · 逐字 · " + neCandidateLabel(cand.song),
+					Kind: "word", Priority: idx, Lines: amll,
+				})
+			}
+		}
+		if len(ts) > 0 {
+			tracks = append(tracks, ts...)
+			fetched++
 		}
 	}
-	if fetchErr != nil && !anyLyricOK {
+	if len(tracks) == 0 && fetchErr != nil && !anyLyricOK {
 		return nil, fetchErr
+	}
+	return tracks, nil
+}
+
+func tracksHaveWord(tracks []LyricTrack) bool {
+	for _, t := range tracks {
+		if t.Kind == "word" && len(t.Lines) > 0 && linesHaveWords(t.Lines) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *neteaseProvider) Fetch(ctx context.Context, song *Song) ([]LyricTrack, error) {
+	q, keywords := buildNeteaseQuery(song)
+	var lastErr error
+	anySearchOK := false
+
+	searchCandidates := func(kws []string, meta neQueryMeta, fallback bool) []neCandidate {
+		var cands []neCandidate
+		for _, kw := range kws {
+			songs, err := p.search(ctx, kw)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			anySearchOK = true
+			var ranked []neCandidate
+			if fallback {
+				ranked = neRankFallbackSongs(songs, meta, song.DurationMs)
+			} else {
+				ranked = neRankSongs(songs, meta, song.DurationMs)
+			}
+			cands = append(cands, ranked...)
+			cands = dedupeCandidates(cands)
+			if len(cands) >= 6 {
+				break
+			}
+		}
+		if len(cands) > 6 {
+			cands = cands[:6]
+		}
+		return cands
+	}
+
+	// 1) 正常标题/歌手搜索（严格匹配、过滤翻唱/伴奏/Live 等版本）
+	if len(keywords) > 0 {
+		cands := searchCandidates(keywords, q, false)
+		tracks, err := p.fetchTracks(ctx, cands)
+		if len(tracks) > 0 {
+			return tracks, nil
+		}
+		if err != nil {
+			lastErr = err
+		}
+	}
+
+	// 2) 仍无结果：提取标题中被书名号/尖括号/引号包裹的名称，逐个搜索（放宽艺人/时长/版本限制）
+	if names := extractQuotedNames(q.rawTitle); len(names) > 0 {
+		var all []neCandidate
+		for _, name := range names {
+			meta := neQueryMeta{rawTitle: name, title: name, artist: q.artist}
+			songs, err := p.search(ctx, name)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			anySearchOK = true
+			all = append(all, neRankFallbackSongs(songs, meta, song.DurationMs)...)
+			all = dedupeCandidates(all)
+			if len(all) >= 8 {
+				break
+			}
+		}
+		if len(all) > 8 {
+			all = all[:8]
+		}
+		tracks, err := p.fetchTracks(ctx, all)
+		if len(tracks) > 0 {
+			return tracks, nil
+		}
+		if err != nil {
+			lastErr = err
+		}
+	}
+
+	// 3) 仍未找到：使用用户当时的搜索词
+	if sq := strings.TrimSpace(song.SearchQuery); sq != "" {
+		meta := neQueryMeta{rawTitle: q.rawTitle + " " + sq, title: sq}
+		songs, err := p.search(ctx, sq)
+		if err != nil {
+			lastErr = err
+		} else {
+			anySearchOK = true
+			cands := neRankFallbackSongs(songs, meta, song.DurationMs)
+			if len(cands) > 6 {
+				cands = cands[:6]
+			}
+			tracks, ferr := p.fetchTracks(ctx, cands)
+			if len(tracks) > 0 {
+				return tracks, nil
+			}
+			if ferr != nil {
+				lastErr = ferr
+			}
+		}
+	}
+
+	if anySearchOK {
+		return nil, nil
+	}
+	if lastErr != nil {
+		return nil, lastErr
 	}
 	return nil, nil
 }

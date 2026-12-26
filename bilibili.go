@@ -611,7 +611,7 @@ func normalizeBiliURL(raw string) string {
 	return raw
 }
 
-func (c *biliClient) download(ctx context.Context, urls []string, dst string) error {
+func (c *biliClient) download(ctx context.Context, urls []string, dst string, onProgress func(done, total int64)) error {
 	var lastErr error
 	for _, rawURL := range urls {
 		req, err := c.newRequest(ctx, http.MethodGet, rawURL)
@@ -634,7 +634,8 @@ func (c *biliClient) download(ctx context.Context, urls []string, dst string) er
 			resp.Body.Close()
 			return err
 		}
-		_, cpErr := io.Copy(f, resp.Body)
+		cw := &progressWriter{w: f, total: resp.ContentLength, cb: onProgress}
+		_, cpErr := io.Copy(cw, resp.Body)
 		closeErr := f.Close()
 		resp.Body.Close()
 		if cpErr != nil {
@@ -647,12 +648,36 @@ func (c *biliClient) download(ctx context.Context, urls []string, dst string) er
 			lastErr = closeErr
 			continue
 		}
+		if onProgress != nil && resp.ContentLength > 0 {
+			onProgress(resp.ContentLength, resp.ContentLength)
+		}
 		return nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("没有可用的媒体流地址")
 	}
 	return lastErr
+}
+
+type progressWriter struct {
+	w     io.Writer
+	done  int64
+	total int64
+	cb    func(done, total int64)
+	last  time.Time
+}
+
+func (p *progressWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	if n > 0 {
+		p.done += int64(n)
+		now := time.Now()
+		if p.cb != nil && now.Sub(p.last) >= 200*time.Millisecond {
+			p.last = now
+			p.cb(p.done, p.total)
+		}
+	}
+	return n, err
 }
 
 type bilibiliMVSource struct {
@@ -662,7 +687,13 @@ type bilibiliMVSource struct {
 
 func (bilibiliMVSource) Name() string { return "bilibili" }
 
-func (s bilibiliMVSource) FetchMV(ctx context.Context, song *Song, outPath string) error {
+func (s bilibiliMVSource) FetchMV(ctx context.Context, song *Song, outPath string, progress func(MVProgress)) error {
+	report := func(stage string, pct int) {
+		if progress != nil {
+			progress(MVProgress{Stage: stage, Percent: pct})
+		}
+	}
+	report("解析 B 站视频", 1)
 	if song == nil {
 		return errors.New("song 为空")
 	}
@@ -692,12 +723,14 @@ func (s bilibiliMVSource) FetchMV(ctx context.Context, song *Song, outPath strin
 	if cid == 0 {
 		return errors.New("B站视频信息缺少 cid")
 	}
+	report("解析 B 站视频", 3)
 	apiCtx2, cancel2 := context.WithTimeout(ctx, 20*time.Second)
 	play, err := client.fetchPlayURL(apiCtx2, view.BVID, view.AID, cid)
 	cancel2()
 	if err != nil {
 		return fmt.Errorf("B站播放地址获取失败: %w", err)
 	}
+	report("获取播放地址完成", 5)
 	workDir, err := os.MkdirTemp("", "owk-bili-")
 	if err != nil {
 		return err
@@ -711,23 +744,40 @@ func (s bilibiliMVSource) FetchMV(ctx context.Context, song *Song, outPath strin
 			return errors.New("B站未返回 720P 及以下可用视频流（可能受登录/付费/地区限制）")
 		}
 		vPath := filepath.Join(workDir, "video.m4s")
-		if err := client.download(dlCtx, v.urls(), vPath); err != nil {
+		report("下载视频流", 5)
+		if err := client.download(dlCtx, v.urls(), vPath, func(done, total int64) {
+			if total > 0 {
+				report("下载视频流", 5+int(done*55/total))
+			} else {
+				report("下载视频流", 30)
+			}
+		}); err != nil {
 			return fmt.Errorf("B站视频流下载失败: %w", err)
 		}
+		report("下载视频流完成", 60)
 		args := []string{"-y", "-hide_banner", "-loglevel", "error", "-i", vPath}
 		if a, ok := chooseAudioStream(play.DASH.Audio); ok {
 			aPath := filepath.Join(workDir, "audio.m4s")
-			if err := client.download(dlCtx, a.urls(), aPath); err != nil {
+			if err := client.download(dlCtx, a.urls(), aPath, func(done, total int64) {
+				if total > 0 {
+					report("下载音频流", 60+int(done*32/total))
+				} else {
+					report("下载音频流", 75)
+				}
+			}); err != nil {
 				return fmt.Errorf("B站音频流下载失败: %w", err)
 			}
+			report("下载音频流完成", 92)
 			args = append(args, "-i", aPath, "-map", "0:v:0", "-map", "1:a:0")
 		} else {
 			args = append(args, "-map", "0:v:0")
 		}
 		args = append(args, "-c", "copy", "-movflags", "+faststart", outPath)
+		report("混流音视频", 93)
 		if err := runFFmpegCmd(s.cfg, workDir, args...); err != nil {
 			return fmt.Errorf("B站音视频混流失败: %w", err)
 		}
+		report("混流完成", 100)
 		if st, err := os.Stat(outPath); err != nil || st.Size() == 0 {
 			return errors.New("B站 MV 下载后文件为空")
 		}
@@ -749,13 +799,21 @@ func (s bilibiliMVSource) FetchMV(ctx context.Context, song *Song, outPath strin
 			return errors.New("B站 durl 无可用地址")
 		}
 		tmpPath := filepath.Join(workDir, "single.mp4")
-		if err := client.download(dlCtx, urls, tmpPath); err != nil {
+		if err := client.download(dlCtx, urls, tmpPath, func(done, total int64) {
+			if total > 0 {
+				report("下载视频", 5+int(done*85/total))
+			} else {
+				report("下载视频", 40)
+			}
+		}); err != nil {
 			return fmt.Errorf("B站视频下载失败: %w", err)
 		}
+		report("封装视频", 93)
 		args := []string{"-y", "-hide_banner", "-loglevel", "error", "-i", tmpPath, "-c", "copy", "-movflags", "+faststart", outPath}
 		if err := runFFmpegCmd(s.cfg, workDir, args...); err != nil {
 			return fmt.Errorf("B站视频封装失败: %w", err)
 		}
+		report("封装完成", 100)
 		if st, err := os.Stat(outPath); err != nil || st.Size() == 0 {
 			return errors.New("B站 MV 下载后文件为空")
 		}

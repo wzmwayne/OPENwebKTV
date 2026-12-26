@@ -37,11 +37,14 @@
   .preview-video { width: 100%; aspect-ratio: 16 / 9; background: #000; display: block; }
   .preview-placeholder { padding: var(--mdst-space-6) var(--mdst-space-4); text-align: center; min-height: 10rem; display: flex; align-items: center; justify-content: center; gap: var(--mdst-space-2); }
   .tag-row { display: flex; flex-wrap: wrap; gap: var(--mdst-space-1); }
-  .lyric-scroller { height: 10.5rem; overflow: hidden; padding: var(--mdst-space-3) var(--mdst-space-2); display: flex; flex-direction: column; justify-content: center; gap: 0.7rem; position: relative; }
+  .lyric-scroller { min-height: 10rem; height: auto; overflow: hidden; padding: var(--mdst-space-3) var(--mdst-space-2); display: flex; flex-direction: column; justify-content: center; gap: 0.5rem; position: relative; }
   .option-lyrics { margin-top: var(--mdst-space-3); border-top: var(--mdst-border-width) solid var(--mdst-color-border); }
-  .lyric-line { display: none; font-size: 1.1rem; line-height: 1.5; color: var(--mdst-color-muted); overflow-wrap: anywhere; }
-  .lyric-line.active { display: block; align-self: flex-start; text-align: left; color: var(--mdst-color-fg); font-size: 1.5rem; font-weight: 700; animation: lyric-in 160ms ease-out; }
-  .lyric-line.next { display: block; align-self: flex-end; text-align: right; color: var(--mdst-color-muted); font-size: 1.2rem; animation: lyric-in 160ms ease-out; }
+  .lyric-line { display: none; font-size: 3rem; line-height: 1.2; color: var(--mdst-color-muted); overflow-wrap: anywhere; }
+  .lyric-line.active, .lyric-line.next { display: block; font-size: 3rem; line-height: 1.2; font-weight: 700; animation: lyric-in 160ms ease-out; }
+  .lyric-line.active { color: var(--mdst-color-fg); }
+  .lyric-line.next { color: var(--mdst-color-muted); }
+  .lyric-line.align-left { align-self: flex-start; text-align: left; }
+  .lyric-line.align-right { align-self: flex-end; text-align: right; }
   @keyframes lyric-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   .lyric-word { color: inherit; }
   .lyric-line.active .lyric-word { color: var(--mdst-color-muted); }
@@ -49,6 +52,12 @@
   .lyric-line.active .lyric-word.current { color: var(--mdst-color-warning); }
   .section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--mdst-space-2); margin-top: var(--mdst-space-1); }
   .section-title { margin: 0; font-size: 1.05rem; }
+  .section-actions { display: flex; align-items: center; gap: var(--mdst-space-1); flex-wrap: wrap; }
+  .prepare-box { margin-top: var(--mdst-space-3); display: flex; flex-direction: column; gap: var(--mdst-space-1); }
+  .prepare-head { display: flex; justify-content: space-between; align-items: center; gap: var(--mdst-space-2); font-size: var(--mdst-text-sm); }
+  .item-progress { display: flex; align-items: center; gap: var(--mdst-space-2); margin-top: var(--mdst-space-2); font-size: var(--mdst-text-xs); }
+  .item-progress progress { flex: 1; min-width: 0; }
+  #mvOfflineBanner { position: sticky; top: 3.6rem; z-index: 35; }
   .section-count { font-weight: 400; font-size: var(--mdst-text-sm); }
   .lyric-option.selected { background: var(--mdst-color-subtle); }
   .option-head { display: flex; justify-content: space-between; gap: var(--mdst-space-2); align-items: flex-start; flex-wrap: wrap; }
@@ -98,6 +107,7 @@
       <span id="connTag" class="mdst-tag mdst-danger">连接中</span>
     </div>
   </header>
+  <div id="mvOfflineBanner" class="mdst-banner mdst-danger hidden" role="alert">MV 端未连接或已离线，请检查电视/大屏端</div>
 
   <main class="content">
     <section id="view-search" class="view">
@@ -124,7 +134,10 @@
         </div>
         <div class="section-head">
           <h2 class="section-title">歌词来源</h2>
-          <button id="autoBtn" type="button" class="mdst-button mdst-button--sm">自动选择最优</button>
+          <div class="section-actions">
+            <button id="refreshLyricsBtn" type="button" class="mdst-button mdst-button--sm">刷新</button>
+            <button id="autoBtn" type="button" class="mdst-button mdst-button--sm">自动选择最优</button>
+          </div>
         </div>
         <div id="lyricOptions" class="option-list"></div>
         <div class="detail-actions">
@@ -156,6 +169,10 @@
             <div id="ctrlArtist" class="mdst-muted ctrl-artist"></div>
             <div id="blockedBanner" class="mdst-banner mdst-warning hidden">MV 等待用户按键 / 点击屏幕开始播放</div>
             <div id="ctrlError" class="mdst-banner mdst-danger hidden"></div>
+            <div id="prepareBox" class="prepare-box hidden">
+              <div class="prepare-head"><span id="prepareStage" class="mdst-muted">准备中</span><span id="preparePct" class="mdst-mono"></span></div>
+              <progress id="prepareProgress" class="mdst-progress" max="100" value="0"></progress>
+            </div>
             <div class="seek-wrap">
               <input id="seek" class="mdst-input seek-range" type="range" min="0" max="1" step="100" value="0" />
               <div class="seek-times mdst-mono"><span id="posLabel">00:00</span><span id="durLabel">00:00</span></div>
@@ -283,12 +300,19 @@
     renderDetail(snap.detail || null);
     renderPlaylist(snap.playlist || []);
     renderControl();
+    updateMvBanner();
     lastPlayerKey = player ? (player.status + '|' + player.index + '|' + player.queueLen) : '';
+  }
+
+  function updateMvBanner() {
+    var off = !player || !player.mvConnected;
+    $('mvOfflineBanner').classList.toggle('hidden', !off);
   }
 
   function applyPlayer() {
     if (!player) return;
     renderControl();
+    updateMvBanner();
     var key = player.status + '|' + player.index + '|' + player.queueLen;
     if (snap && key !== lastPlayerKey) {
       lastPlayerKey = key;
@@ -396,7 +420,7 @@
       if (d.mvStatus === 'failed') {
         ph.textContent = 'MV 预览生成失败：' + (d.mvError || '未知错误');
       } else {
-        ph.innerHTML = '<span class="mdst-spinner"></span> MV 预览生成中…';
+        ph.innerHTML = '<span class="mdst-spinner"></span> MV 预览生成中…' + (d.mvProgress ? ' ' + d.mvProgress + '%' : '');
       }
     }
   }
@@ -416,12 +440,18 @@
           else break;
         }
         if (idx !== ol.active) {
-          if (ol.active >= 0 && els[ol.active]) els[ol.active].classList.remove('active');
-          for (var n = 0; n < els.length; n++) els[n].classList.remove('next');
+          for (var n = 0; n < els.length; n++) els[n].classList.remove('active', 'next', 'align-left', 'align-right');
           ol.active = idx;
-          if (idx >= 0 && els[idx]) els[idx].classList.add('active');
+          if (idx >= 0 && els[idx]) {
+            els[idx].classList.add('active');
+            els[idx].classList.add(idx % 2 === 0 ? 'align-left' : 'align-right');
+          }
           var nextIdx = idx < 0 ? 0 : idx + 1;
-          if (nextIdx >= 0 && nextIdx < els.length) els[nextIdx].classList.add('next');
+          if (nextIdx >= 0 && nextIdx < els.length) {
+            els[nextIdx].classList.add('next');
+            var nextLeft = idx < 0 ? false : (idx % 2 !== 0);
+            els[nextIdx].classList.add(nextLeft ? 'align-left' : 'align-right');
+          }
         }
         if (idx >= 0 && els[idx]) {
           var words = els[idx].querySelectorAll('.lyric-word');
@@ -532,13 +562,18 @@
         tags += '<span class="mdst-tag mdst-danger">合成失败</span>';
       }
       var errHtml = it.mediaStatus === 'failed' && it.mediaError ? '<div class="playlist-error">' + esc(it.mediaError) + '</div>' : '';
+      var progHtml = '';
+      if (it.mediaStatus === 'processing' || it.mediaStatus === 'pending') {
+        var prog = Number(it.progress) || 0;
+        progHtml = '<div class="item-progress"><progress class="mdst-progress mdst-progress--sm" max="100" value="' + prog + '"></progress><span class="mdst-muted">' + prog + '%</span></div>';
+      }
       html += '<div class="mdst-card playlist-item' + (isCurrent ? ' current' : '') + '">' +
         '<div class="mdst-card__body playlist-body">' +
           '<div class="playlist-index">' + (i + 1) + '</div>' +
           '<div class="playlist-main">' +
             '<div class="playlist-title">' + esc(it.title) + '</div>' +
             '<div class="playlist-meta mdst-muted">' + esc(it.artist) + ' · MV ' + fmtTime(it.durationMs) + ' ' + tags + '</div>' +
-            errHtml +
+            progHtml + errHtml +
           '</div>' +
           '<div class="playlist-actions">' +
             '<button type="button" class="mdst-button mdst-button--sm mdst-button--solid" data-play-index="' + it.index + '">播放</button>' +
@@ -566,6 +601,14 @@
       $('ctrlArtist').textContent = p.queueLen > 0 ? '播放列表中有 ' + p.queueLen + ' 首，点击播放开始' : '播放列表为空';
     }
     $('blockedBanner').classList.toggle('hidden', !p.mvBlocked);
+    var prep = p.status === 'preparing';
+    $('prepareBox').classList.toggle('hidden', !prep);
+    if (prep) {
+      $('prepareStage').textContent = p.prepareStage || '准备中';
+      var pp = Number(p.prepareProgress) || 0;
+      $('prepareProgress').value = pp;
+      $('preparePct').textContent = pp + '%';
+    }
     var errBox = $('ctrlError');
     if (p.error) {
       errBox.textContent = p.error;
@@ -638,6 +681,10 @@
   $('autoBtn').addEventListener('click', function () {
     if (!detailSongId) return;
     send({ type: 'select_lyric', songId: detailSongId, sourceId: '' });
+  });
+  $('refreshLyricsBtn').addEventListener('click', function () {
+    if (!detailSongId) return;
+    send({ type: 'refresh_lyrics', songId: detailSongId });
   });
   $('addPlaylistBtn').addEventListener('click', function () {
     if (!detailSongId) return;

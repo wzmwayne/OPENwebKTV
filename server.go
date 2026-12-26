@@ -40,6 +40,19 @@ func (s *Server) routes() {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_, _ = w.Write([]byte("{\"ok\":true}"))
 	})
+	s.mux.HandleFunc("/qr/mobile.png", func(w http.ResponseWriter, r *http.Request) {
+		if s.core == nil || s.core.media == nil {
+			http.NotFound(w, r)
+			return
+		}
+		p := s.core.media.QRPath()
+		if p == "" || !fileExists(p) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFile(w, r, p)
+	})
 	_, finalDir, _, _ := s.cfg.Dirs()
 	mvDir, _, _, _ := s.cfg.Dirs()
 	s.mux.Handle("/media/final/", http.StripPrefix("/media/final/", mediaFileHandler(finalDir)))

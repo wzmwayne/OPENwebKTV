@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	lyricCacheVersion  = 2
+	lyricCacheVersion  = 4
 	lyricCacheFoundTTL = 7 * 24 * time.Hour
 	lyricCacheMissTTL  = 12 * time.Hour
 	lyricCacheErrorTTL = 10 * time.Minute
@@ -82,7 +82,7 @@ func newCachedNeteaseLyricSource(cfg Config) *cachedLyricSource {
 	}
 	return &cachedLyricSource{
 		dir:       dir,
-		providers: []lyricProvider{newNeteaseProvider(cfg)},
+		providers: []lyricProvider{newNeteaseProvider(cfg), newLrclibProvider(cfg), newKugouProvider(cfg)},
 		now:       time.Now,
 		inflight:  map[string]*lyricInflight{},
 	}
@@ -247,4 +247,16 @@ func cloneLyricTracks(in []LyricTrack) []LyricTrack {
 		}
 	}
 	return out
+}
+
+// InvalidateLyrics 删除某个 BV 号的歌词缓存（刷新歌词时调用）。
+func (s *cachedLyricSource) InvalidateLyrics(bvid string) error {
+	if s == nil || strings.TrimSpace(bvid) == "" {
+		return nil
+	}
+	err := os.Remove(lyricCachePath(s.dir, bvid))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }

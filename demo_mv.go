@@ -17,7 +17,13 @@ type demoMVSource struct {
 
 func (demoMVSource) Name() string { return "demo" }
 
-func (s demoMVSource) FetchMV(ctx context.Context, song *Song, outPath string) error {
+func (s demoMVSource) FetchMV(ctx context.Context, song *Song, outPath string, progress func(MVProgress)) error {
+	report := func(stage string, pct int) {
+		if progress != nil {
+			progress(MVProgress{Stage: stage, Percent: pct})
+		}
+	}
+	report("生成占位 MV", 2)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -68,9 +74,12 @@ func (s demoMVSource) FetchMV(ctx context.Context, song *Song, outPath string) e
 		"-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
 		"-t", durSec, "-movflags", "+faststart", outPath,
 	}
-	if err := runFFmpegCmd(s.cfg, workDir, args...); err != nil {
+	if err := runFFmpegCmdProgress(s.cfg, workDir, song.DurationMs, func(p int) {
+		report("生成占位 MV", 2+p*96/100)
+	}, args...); err != nil {
 		return err
 	}
+	report("生成占位 MV", 100)
 	if st, err := os.Stat(outPath); err != nil || st.Size() == 0 {
 		return fmt.Errorf("demo MV 生成后文件为空: %s", strings.TrimSpace(outPath))
 	}

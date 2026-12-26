@@ -279,6 +279,25 @@ func TestSearchPinsHistory(t *testing.T) {
 	core.markHistoryLocked("demo-04")
 	res := core.mergePinnedResultsLocked("", core.cat.Search(""))
 	core.mu.Unlock()
+	// 没有本地成片缓存时，历史不应显示为“点过”
+	for _, r := range res {
+		if r.Pinned {
+			t.Fatalf("history without composed cache must not be pinned: %+v", r)
+		}
+	}
+	// 只有真实存在本地成片缓存才显示“点过”
+	for _, id := range []string{"demo-02", "demo-04"} {
+		p := filepath.Join(core.media.finalDir, id+".mp4")
+		if err := os.WriteFile(p, []byte("fake"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		core.media.mu.Lock()
+		core.media.final[id] = &FinalState{SongID: id, Status: "ready", Path: p}
+		core.media.mu.Unlock()
+	}
+	core.mu.Lock()
+	res = core.mergePinnedResultsLocked("", core.cat.Search(""))
+	core.mu.Unlock()
 	if len(res) < 2 {
 		t.Fatalf("search results too short")
 	}

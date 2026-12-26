@@ -84,6 +84,9 @@ func (c *Catalog) RegisterSong(s *Song) {
 		if s.Source != "" {
 			old.Source = s.Source
 		}
+		if s.SearchQuery != "" {
+			old.SearchQuery = s.SearchQuery
+		}
 		if s.Cover != "" {
 			old.Cover = s.Cover
 		}

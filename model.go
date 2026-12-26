@@ -27,6 +27,7 @@ type LyricTrack struct {
 	Source   string      `json:"source"`
 	Kind     string      `json:"kind"` // word | line
 	OffsetMs int64       `json:"offsetMs"`
+	Priority int         `json:"priority,omitempty"` // 来源内部匹配优先级，越小越优
 	Lines    []LyricLine `json:"lines"`
 }
 
@@ -112,24 +113,35 @@ func presentLines(track *LyricTrack, leadInMs int64) []LyricLine {
 	if track == nil {
 		return nil
 	}
-	out := make([]LyricLine, 0, len(track.Lines)+1)
-	if leadInMs > 0 {
-		out = append(out, leadInLine(leadInMs))
+	aligned := track.AlignedLines()
+	out := make([]LyricLine, 0, len(aligned)+1)
+	if leadInMs > 0 && len(aligned) > 0 {
+		firstStart := aligned[0].Start
+		for _, l := range aligned[1:] {
+			if l.Start < firstStart {
+				firstStart = l.Start
+			}
+		}
+		// 只有第一句歌词在预备唱结束之后才开始时才插入预备唱，避免歌词一开始就出现时与预备唱重叠。
+		if firstStart >= leadInMs {
+			out = append(out, leadInLine(leadInMs))
+		}
 	}
-	out = append(out, track.AlignedLines()...)
+	out = append(out, aligned...)
 	return out
 }
 
 type Song struct {
-	ID         string       `json:"id"`
-	Title      string       `json:"title"`
-	Artist     string       `json:"artist"`
-	DurationMs int64        `json:"durationMs"`
-	Source     string       `json:"source,omitempty"`
-	Cover      string       `json:"cover,omitempty"`
-	Color      string       `json:"color,omitempty"`
-	Freq       int          `json:"freq,omitempty"`
-	Lyrics     []LyricTrack `json:"lyrics,omitempty"`
+	ID          string       `json:"id"`
+	Title       string       `json:"title"`
+	Artist      string       `json:"artist"`
+	DurationMs  int64        `json:"durationMs"`
+	Source      string       `json:"source,omitempty"`
+	SearchQuery string       `json:"searchQuery,omitempty"`
+	Cover       string       `json:"cover,omitempty"`
+	Color       string       `json:"color,omitempty"`
+	Freq        int          `json:"freq,omitempty"`
+	Lyrics      []LyricTrack `json:"lyrics,omitempty"`
 }
 
 func (s *Song) Track(id string) *LyricTrack {
@@ -172,6 +184,9 @@ func rankLyrics(song *Song) []rankedTrack {
 		a, b := out[i], out[j]
 		if a.HasWord != b.HasWord {
 			return a.HasWord
+		}
+		if a.Track.Priority != b.Track.Priority {
+			return a.Track.Priority < b.Track.Priority
 		}
 		if a.DiffMs != b.DiffMs {
 			return a.DiffMs < b.DiffMs

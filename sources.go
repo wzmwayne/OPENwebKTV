@@ -6,11 +6,18 @@ import (
 	"strings"
 )
 
+// MVProgress 是原始 MV 获取进度（0-100）。
+type MVProgress struct {
+	Stage   string
+	Percent int
+}
+
 // MVSource 是原始 MV 的来源（下载 / 生成）。接入真实源：实现该接口并在 NewMVSource 中注册。
 type MVSource interface {
 	Name() string
-	// FetchMV 把歌曲的原始 MV（不含歌词/二维码/片头片尾）写入 outPath（绝对路径）。
-	FetchMV(ctx context.Context, song *Song, outPath string) error
+	// FetchMV 把歌曲的原始 MV（不含歌词/二维码/片头片尾）写入 outPath（绝对路径），
+	// 可选通过 progress 汇报阶段与 0-100 进度。
+	FetchMV(ctx context.Context, song *Song, outPath string, progress func(MVProgress)) error
 }
 
 // LyricSource 是歌词来源发现器：返回一首歌的全部候选歌词来源（每个来源一个 track）。
@@ -70,18 +77,18 @@ type routingMVSource struct {
 
 func (r routingMVSource) Name() string { return r.def }
 
-func (r routingMVSource) FetchMV(ctx context.Context, song *Song, outPath string) error {
+func (r routingMVSource) FetchMV(ctx context.Context, song *Song, outPath string, progress func(MVProgress)) error {
 	src := song.Source
 	if src == "" {
 		src = r.def
 	}
 	if src == "demo" {
-		return r.demo.FetchMV(ctx, song, outPath)
+		return r.demo.FetchMV(ctx, song, outPath, progress)
 	}
 	if src == "bilibili" {
-		return r.bili.FetchMV(ctx, song, outPath)
+		return r.bili.FetchMV(ctx, song, outPath, progress)
 	}
-	return r.demo.FetchMV(ctx, song, outPath)
+	return r.demo.FetchMV(ctx, song, outPath, progress)
 }
 
 func NewMVSource(cfg Config) MVSource {
