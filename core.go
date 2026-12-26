@@ -1043,8 +1043,20 @@ func (c *Core) ensureTopLocked() {
 	}
 }
 
+// metadataPrepStage 统一“元数据准备”阶段的展示名称，同时保留具体子步骤（下载、获取歌词等）。
+func metadataPrepStage(detail string) string {
+	detail = strings.TrimSpace(detail)
+	if detail == "" || detail == "元数据准备" {
+		return "元数据准备"
+	}
+	if strings.HasPrefix(detail, "元数据准备") {
+		return detail
+	}
+	return "元数据准备 · " + detail
+}
+
 // prepareDisplayLocked 把准备阶段映射成实际正在执行的动作：
-// 原始 MV 下载 / 获取歌词 / 合成等；真正只在等待并发槽时才显示“排队中”。
+// 元数据准备（原始 MV 下载、获取歌词）/ 合成等；真正只在等待并发槽时才显示“排队中”。
 func (c *Core) prepareDisplayLocked(song *Song, fs FinalState) (status, stage string, progress int) {
 	status, stage, progress = "pending", "排队中", 0
 	if song == nil {
@@ -1059,17 +1071,17 @@ func (c *Core) prepareDisplayLocked(song *Song, fs FinalState) (status, stage st
 	raw := c.media.RawState(song.ID)
 	if raw.Status == "processing" && (status == "pending" || stage == "排队中" || stage == "准备素材" || stage == "") {
 		status = "processing"
-		if raw.Stage != "" {
-			stage = raw.Stage
-		} else {
-			stage = "获取原始 MV"
+		detail := raw.Stage
+		if detail == "" {
+			detail = "获取原始 MV"
 		}
-		progress = raw.Progress * 30 / 100
+		stage = metadataPrepStage(detail)
+		progress = raw.Progress * 12 / 100
 	}
 	lyricsLoading := len(song.Lyrics) == 0 && c.lyricSel[song.ID] != noLyricsTrackID &&
 		(c.lyricState[song.ID] == "" || c.lyricState[song.ID] == "loading")
 	if lyricsLoading && status == "pending" {
-		status, stage, progress = "processing", "获取歌词", 0
+		status, stage, progress = "processing", metadataPrepStage("获取歌词"), 0
 	}
 	return
 }

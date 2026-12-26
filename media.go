@@ -589,7 +589,7 @@ func (m *Media) ensureCompCache(jobCtx context.Context, song *Song, trackID stri
 		return cs.Path, cs.DurMs, nil
 	}
 	hasLyrics := trackID != noLyricsTrackID && track != nil
-	if !m.stageFinalProgress(song.ID, gen, "生成歌词字幕", 25) {
+	if !m.stageFinalProgress(song.ID, gen, "元数据准备", 12) {
 		return "", 0, errStaleJob
 	}
 	workDir, err := os.MkdirTemp(m.tmpDir, "comp-"+song.ID+"-")
@@ -603,12 +603,12 @@ func (m *Media) ensureCompCache(jobCtx context.Context, song *Song, trackID stri
 			return "", 0, err
 		}
 	}
-	if !m.stageFinalProgress(song.ID, gen, "合成歌词与画面", 30) {
+	if !m.stageFinalProgress(song.ID, gen, "合成歌词与画面", 15) {
 		return "", 0, errStaleJob
 	}
 	tmpOut := filepath.Join(workDir, "comp.mp4")
 	if err := m.composeMV(jobCtx, raw, workDir, tmpOut, hasLyrics, func(p int) {
-		m.stageFinalProgress(song.ID, gen, "合成歌词与画面", 30+p*45/100)
+		m.stageFinalProgress(song.ID, gen, "合成歌词与画面", 15+p*75/100)
 	}); err != nil {
 		return "", 0, err
 	}
@@ -644,7 +644,7 @@ func (m *Media) ensureIntroCache(jobCtx context.Context, song *Song, ctx Compose
 	if is := m.getIntro(song.ID, key); is != nil {
 		return is.Path, is.DurMs, nil
 	}
-	if !m.stageFinalProgress(song.ID, gen, "生成片头", 78) {
+	if !m.stageFinalProgress(song.ID, gen, "生成片头", 90) {
 		return "", 0, errStaleJob
 	}
 	workDir, err := os.MkdirTemp(m.tmpDir, "intro-"+song.ID+"-")
@@ -653,7 +653,9 @@ func (m *Media) ensureIntroCache(jobCtx context.Context, song *Song, ctx Compose
 	}
 	defer os.RemoveAll(workDir)
 	tmp := filepath.Join(workDir, "intro.mp4")
-	if err := genIntroCard(jobCtx, m.cfg, m.qrPath, workDir, tmp, m.cfg.IntroMs, song.Title, ctx.List, m.encoderProfile()); err != nil {
+	if err := genIntroCard(jobCtx, m.cfg, m.qrPath, workDir, tmp, m.cfg.IntroMs, song.Title, ctx.List, m.encoderProfile(), func(p int) {
+		m.stageFinalProgress(song.ID, gen, "生成片头", 90+p*8/100)
+	}); err != nil {
 		return "", 0, err
 	}
 	if err := jobCtx.Err(); err != nil {
@@ -697,7 +699,7 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 		}
 		m.mu.Unlock()
 	}()
-	if !m.stageFinalProgress(song.ID, gen, "准备素材", 0) {
+	if !m.stageFinalProgress(song.ID, gen, "元数据准备", 0) {
 		return
 	}
 	ch := m.rawReady(song)
@@ -717,14 +719,15 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 					return
 				}
 				rs := m.RawState(song.ID)
-				stage := "准备原始 MV"
-				if rs.Stage != "" {
-					stage = rs.Stage
+				detail := rs.Stage
+				if detail == "" {
+					detail = "获取原始 MV"
 				}
+				stage := metadataPrepStage(detail)
 				if rs.Status == "ready" {
-					stage = "原始 MV 就绪"
+					stage = "元数据准备"
 				}
-				m.stageFinalProgress(song.ID, gen, stage, rs.Progress*25/100)
+				m.stageFinalProgress(song.ID, gen, stage, rs.Progress*12/100)
 			}
 		}
 		raw = m.RawState(song.ID)
@@ -734,6 +737,9 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 	}
 	if raw.Status != "ready" {
 		m.failFinal(song.ID, gen, fmt.Errorf("MV 生成失败: %s", raw.Error))
+		return
+	}
+	if !m.stageFinalProgress(song.ID, gen, "元数据准备", 12) {
 		return
 	}
 	var track *LyricTrack
@@ -760,7 +766,7 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 		m.failFinal(song.ID, gen, err)
 		return
 	}
-	if !m.stageFinalProgress(song.ID, gen, "拼接片头", 88) {
+	if !m.stageFinalProgress(song.ID, gen, "拼接片头", 99) {
 		return
 	}
 	workDir, err := os.MkdirTemp(m.tmpDir, "final-"+song.ID+"-")
@@ -771,9 +777,7 @@ func (m *Media) runFinal(song *Song, trackID string, ctx ComposeContext, gen int
 	defer os.RemoveAll(workDir)
 	outTmp := filepath.Join(workDir, "final.mp4")
 	totalDur := introDur + compDur
-	if err := m.concatFinal(jobCtx, workDir, introPath, compPath, outTmp, totalDur, func(p int) {
-		m.stageFinalProgress(song.ID, gen, "拼接片头", 88+p*10/100)
-	}); err != nil {
+	if err := m.concatFinal(jobCtx, workDir, introPath, compPath, outTmp, totalDur, nil); err != nil {
 		if errors.Is(err, errStaleJob) || jobCtx.Err() != nil {
 			return
 		}

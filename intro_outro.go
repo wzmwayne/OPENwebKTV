@@ -15,7 +15,7 @@ const qrOverlayAlpha = "0.6"
 // 片头延长并展示 EULA / NOTICE / 免责声明摘要，同时叠加左下角源码水印与左上角版权声明。
 // 片头由独立缓存复用，与合成层分开；取消片尾，固定显示“当前播放”。
 // 输出与 composeMV 使用相同的编码参数，便于 concat -c copy。
-func genIntroCard(jobCtx context.Context, cfg Config, qrPath, workDir, outPath string, durMs int64, title string, list []string, profile encodeProfile) error {
+func genIntroCard(jobCtx context.Context, cfg Config, qrPath, workDir, outPath string, durMs int64, title string, list []string, profile encodeProfile, onProgress func(int)) error {
 	if durMs <= 0 {
 		durMs = 10000
 	}
@@ -160,5 +160,5 @@ func genIntroCard(jobCtx context.Context, cfg Config, qrPath, workDir, outPath s
 		"-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
 		"-t", durSec, outPath,
 	)
-	return runFFmpegCmdContext(jobCtx, cfg, workDir, args...)
+	return runFFmpegCmdProgress(jobCtx, cfg, workDir, durMs, onProgress, args...)
 }

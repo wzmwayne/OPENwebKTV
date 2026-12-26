@@ -658,7 +658,7 @@ func TestPrepareDisplayShowsDownloadStage(t *testing.T) {
 	m := &Media{raw: map[string]*RawState{song.ID: {SongID: song.ID, Status: "processing", Stage: "下载视频流", Progress: 50}}}
 	c := &Core{media: m, lyricSel: map[string]string{}, lyricState: map[string]string{}}
 	status, stage, progress := c.prepareDisplayLocked(song, FinalState{Status: "pending", Stage: "排队中"})
-	if status != "processing" || stage != "下载视频流" || progress != 15 {
+	if status != "processing" || stage != "元数据准备 · 下载视频流" || progress != 6 {
 		t.Fatalf("download stage not shown: %q %q %d", status, stage, progress)
 	}
 	m.raw[song.ID] = &RawState{SongID: song.ID, Status: "ready", Stage: "完成", Progress: 100}
