@@ -249,53 +249,36 @@ func (p *kugouProvider) fetchLyricForSong(ctx context.Context, item kugouSong, p
 }
 
 func (p *kugouProvider) Fetch(ctx context.Context, song *Song) ([]LyricTrack, error) {
-	q, keywords := buildNeteaseQuery(song)
-	if len(keywords) == 0 {
+	qs := buildLyricQuerySet(song)
+	q := qs.Meta
+	if len(qs.Queries) == 0 {
 		return nil, nil
 	}
-	type kc struct {
-		item kugouSong
-		cand neCandidate
-	}
-	var collected []kc
 	var lastErr error
 	anySearchOK := false
 	seenHash := map[string]bool{}
-	for _, kw := range keywords {
-		items, err := p.searchSongs(ctx, kw)
+	byID := map[int64]kugouSong{}
+	var neSongs []neSong
+	for _, sq := range qs.Queries {
+		items, err := p.searchSongs(ctx, sq.Text)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		anySearchOK = true
-		neSongs := make([]neSong, 0, len(items))
-		byID := map[int64]kugouSong{}
-		for i, it := range items {
-			if it.Hash == "" || strings.TrimSpace(it.SongName) == "" {
+		for _, it := range items {
+			if it.Hash == "" || strings.TrimSpace(it.SongName) == "" || seenHash[it.Hash] {
 				continue
 			}
-			id := int64(i + 1)
+			seenHash[it.Hash] = true
+			id := int64(len(neSongs) + 1)
 			byID[id] = it
 			neSongs = append(neSongs, neSong{
 				ID: id, Name: it.SongName, Ar: []neArtist{{Name: it.SingerName}}, Dt: it.Duration * 1000,
 			})
 		}
-		for _, c := range neRankSongs(neSongs, q, song.DurationMs) {
-			it := byID[c.song.ID]
-			if seenHash[it.Hash] {
-				continue
-			}
-			seenHash[it.Hash] = true
-			collected = append(collected, kc{item: it, cand: c})
-			if len(collected) >= 6 {
-				break
-			}
-		}
-		if len(collected) >= 4 {
-			break
-		}
 	}
-	if len(collected) == 0 {
+	if len(neSongs) == 0 {
 		if anySearchOK {
 			return nil, nil
 		}
@@ -304,14 +287,21 @@ func (p *kugouProvider) Fetch(ctx context.Context, song *Song) ([]LyricTrack, er
 		}
 		return nil, nil
 	}
+	ranked := neRankSongs(neSongs, q, song.DurationMs)
+	if len(ranked) == 0 {
+		ranked = neRankFallbackSongs(neSongs, q, song.DurationMs)
+	}
 	var tracks []LyricTrack
 	fetched := 0
-	for idx, c := range collected {
+	for idx, c := range ranked {
 		if fetched >= 3 {
 			break
 		}
-		ts := p.fetchLyricForSong(ctx, c.item, idx)
-		if len(ts) > 0 {
+		item, ok := byID[c.song.ID]
+		if !ok {
+			continue
+		}
+		if ts := p.fetchLyricForSong(ctx, item, idx); len(ts) > 0 {
 			tracks = append(tracks, ts...)
 			fetched++
 		}

@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	lyricCacheVersion  = 6
+	lyricCacheVersion  = 7
 	lyricCacheFoundTTL = 7 * 24 * time.Hour
 	lyricCacheMissTTL  = 12 * time.Hour
 	lyricCacheErrorTTL = 10 * time.Minute

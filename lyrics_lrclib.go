@@ -73,71 +73,81 @@ func (p *lrclibProvider) search(ctx context.Context, track, artist string) ([]lr
 }
 
 func (p *lrclibProvider) Fetch(ctx context.Context, song *Song) ([]LyricTrack, error) {
-	q, keywords := buildNeteaseQuery(song)
-	track := q.title
-	if track == "" && len(keywords) > 0 {
-		track = keywords[0]
-	}
-	if strings.TrimSpace(track) == "" {
+	qs := buildLyricQuerySet(song)
+	q := qs.Meta
+	if len(qs.Queries) == 0 {
 		return nil, nil
 	}
-	items, err := p.search(ctx, track, q.artist)
-	if err != nil {
-		return nil, err
-	}
-	if len(items) == 0 && strings.TrimSpace(song.SearchQuery) != "" {
-		if items2, err2 := p.search(ctx, song.SearchQuery, ""); err2 == nil {
-			items = items2
-		}
-	}
-	if len(items) == 0 {
-		return nil, nil
-	}
+	var lastErr error
+	anySearchOK := false
 	byID := map[int64]lrclibItem{}
 	seenLyrics := map[string]bool{}
-	songs := make([]neSong, 0, len(items))
-	for _, it := range items {
-		if it.Instrumental || strings.TrimSpace(it.SyncedLyrics) == "" {
+	songs := make([]neSong, 0)
+	for _, sq := range qs.Queries {
+		artist := ""
+		if sq.UseArtist {
+			artist = q.artist
+		}
+		items, err := p.search(ctx, sq.Text, artist)
+		if err != nil {
+			lastErr = err
 			continue
 		}
-		// LRCLIB 同一歌词常因专辑不同重复出现，按歌词文本去重
-		key := strings.TrimSpace(it.SyncedLyrics)
-		if seenLyrics[key] {
-			continue
+		anySearchOK = true
+		for _, it := range items {
+			if it.Instrumental || strings.TrimSpace(it.SyncedLyrics) == "" {
+				continue
+			}
+			// LRCLIB 同一歌词常因专辑不同重复出现，按歌词文本去重
+			key := strings.TrimSpace(it.SyncedLyrics)
+			if seenLyrics[key] {
+				continue
+			}
+			seenLyrics[key] = true
+			if _, ok := byID[it.ID]; ok {
+				continue
+			}
+			byID[it.ID] = it
+			songs = append(songs, neSong{
+				ID: it.ID, Name: it.TrackName,
+				Ar: []neArtist{{Name: it.ArtistName}},
+				Dt: int64(it.Duration * 1000),
+			})
 		}
-		seenLyrics[key] = true
-		byID[it.ID] = it
-		songs = append(songs, neSong{
-			ID: it.ID, Name: it.TrackName,
-			Ar: []neArtist{{Name: it.ArtistName}},
-			Dt: int64(it.Duration * 1000),
-		})
 	}
 	if len(songs) == 0 {
+		if anySearchOK {
+			return nil, nil
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
 		return nil, nil
 	}
-	ranked := neRankSongs(songs, q, song.DurationMs)
-	if len(ranked) == 0 {
-		ranked = neRankFallbackSongs(songs, q, song.DurationMs)
+	build := func(cands []neCandidate) []LyricTrack {
+		out := make([]LyricTrack, 0, 3)
+		for idx, c := range cands {
+			if len(out) >= 3 {
+				break
+			}
+			it := byID[c.song.ID]
+			lines := parseLRC(it.SyncedLyrics)
+			if len(lines) == 0 {
+				continue
+			}
+			label := it.TrackName
+			if artist := strings.TrimSpace(it.ArtistName); artist != "" {
+				label += " - " + artist
+			}
+			out = append(out, LyricTrack{
+				ID: fmt.Sprintf("lrclib-%d", it.ID), Source: "LRCLIB · 逐行 · " + label,
+				Kind: "line", Priority: idx, Lines: lines,
+			})
+		}
+		return out
 	}
-	var out []LyricTrack
-	for idx, c := range ranked {
-		if len(out) >= 3 {
-			break
-		}
-		it := byID[c.song.ID]
-		lines := parseLRC(it.SyncedLyrics)
-		if len(lines) == 0 {
-			continue
-		}
-		label := it.TrackName
-		if artist := strings.TrimSpace(it.ArtistName); artist != "" {
-			label += " - " + artist
-		}
-		out = append(out, LyricTrack{
-			ID: fmt.Sprintf("lrclib-%d", it.ID), Source: "LRCLIB · 逐行 · " + label,
-			Kind: "line", Priority: idx, Lines: lines,
-		})
+	if out := build(neRankSongs(songs, q, song.DurationMs)); len(out) > 0 {
+		return out, nil
 	}
-	return out, nil
+	return build(neRankFallbackSongs(songs, q, song.DurationMs)), nil
 }

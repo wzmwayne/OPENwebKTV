@@ -267,11 +267,45 @@ func cleanNeteaseKeyword(s string) string {
 	return strings.TrimSpace(s)
 }
 
-func buildNeteaseQuery(song *Song) (neQueryMeta, []string) {
+type lyricSearchQuery struct {
+	Text      string
+	Kind      string // title | title_extracted | search_query | page_part
+	UseArtist bool
+}
+
+type lyricQuerySet struct {
+	Meta    neQueryMeta
+	Queries []lyricSearchQuery
+}
+
+// buildLyricQuerySet 汇总一次歌词请求需要搜索的全部关键词：
+// 1. 原始标题；2. 标题提取词；3. 用户当时的搜索词；4. 当前分P标题。
+// 各歌词来源都应搜索这些关键词，再统一排序和自动选择。
+func buildLyricQuerySet(song *Song) lyricQuerySet {
+	q := neQueryMeta{}
+	if song == nil {
+		return lyricQuerySet{Meta: q}
+	}
 	raw := sanitizeDisplayText(song.Title)
-	q := neQueryMeta{rawTitle: raw}
-	var keywords []string
+	q.rawTitle = raw
+	var queries []lyricSearchQuery
+	seen := map[string]bool{}
+	add := func(text, kind string, useArtist bool) {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return
+		}
+		key := strings.ToLower(text)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		queries = append(queries, lyricSearchQuery{Text: text, Kind: kind, UseArtist: useArtist})
+	}
+	add(raw, "title", false)
+	hasBookTitle := false
 	if inner, before, after, ok := extractBookTitle(raw); ok {
+		hasBookTitle = true
 		q.title = sanitizeDisplayText(inner)
 		artist := extractArtistCandidate(after)
 		if artist == "" {
@@ -279,38 +313,45 @@ func buildNeteaseQuery(song *Song) (neQueryMeta, []string) {
 		}
 		q.artist = sanitizeDisplayText(artist)
 		if q.artist != "" {
-			keywords = append(keywords, strings.TrimSpace(q.title+" "+q.artist))
+			add(strings.TrimSpace(q.title+" "+q.artist), "title_extracted", false)
 		}
-		keywords = append(keywords, q.title)
+		add(q.title, "title_extracted", q.artist != "")
 	} else {
 		cleaned := cleanNeteaseKeyword(raw)
 		q.title = cleaned
-		if cleaned != "" {
-			keywords = append(keywords, cleaned)
-			if i := strings.Index(cleaned, " - "); i > 0 {
-				first := strings.TrimSpace(cleaned[:i])
-				if len([]rune(first)) >= 2 {
-					keywords = append(keywords, first)
-				}
+		add(cleaned, "title_extracted", q.artist != "")
+		if i := strings.Index(cleaned, " - "); i > 0 {
+			first := strings.TrimSpace(cleaned[:i])
+			if len([]rune(first)) >= 2 {
+				add(first, "title_extracted", q.artist != "")
 			}
 		}
 	}
-	if part := songPagePart(song); part != "" {
-		if cleaned := cleanNeteaseKeyword(part); cleaned != "" {
-			keywords = append(keywords, cleaned)
+	if !hasBookTitle {
+		for i, name := range extractQuotedNames(raw) {
+			if i >= 4 {
+				break
+			}
+			add(cleanNeteaseKeyword(name), "title_extracted", q.artist != "")
 		}
 	}
-	seen := map[string]bool{}
-	out := make([]string, 0, len(keywords))
-	for _, k := range keywords {
-		k = strings.TrimSpace(k)
-		if k == "" || seen[k] {
-			continue
-		}
-		seen[k] = true
-		out = append(out, k)
+	if sq := sanitizeDisplayText(strings.TrimSpace(song.SearchQuery)); sq != "" {
+		add(sq, "search_query", false)
 	}
-	return q, out
+	if part := cleanNeteaseKeyword(songPagePart(song)); part != "" {
+		add(part, "page_part", false)
+	}
+	return lyricQuerySet{Meta: q, Queries: queries}
+}
+
+// buildNeteaseQuery 保留原有调用入口，返回标题元信息与全部搜索关键词。
+func buildNeteaseQuery(song *Song) (neQueryMeta, []string) {
+	qs := buildLyricQuerySet(song)
+	out := make([]string, 0, len(qs.Queries))
+	for _, q := range qs.Queries {
+		out = append(out, q.Text)
+	}
+	return qs.Meta, out
 }
 
 // ---------- 候选匹配 ----------
@@ -959,101 +1000,69 @@ func tracksHaveWord(tracks []LyricTrack) bool {
 	return false
 }
 
+func dedupeNeSongs(in []neSong) []neSong {
+	seen := map[int64]bool{}
+	out := make([]neSong, 0, len(in))
+	for _, s := range in {
+		if s.ID == 0 || seen[s.ID] {
+			continue
+		}
+		seen[s.ID] = true
+		out = append(out, s)
+	}
+	return out
+}
+
 func (p *neteaseProvider) Fetch(ctx context.Context, song *Song) ([]LyricTrack, error) {
-	q, keywords := buildNeteaseQuery(song)
+	qs := buildLyricQuerySet(song)
+	q := qs.Meta
+	if len(qs.Queries) == 0 {
+		return nil, nil
+	}
+	var songs []neSong
 	var lastErr error
 	anySearchOK := false
-
-	searchCandidates := func(kws []string, meta neQueryMeta, fallback bool) []neCandidate {
-		var cands []neCandidate
-		for _, kw := range kws {
-			songs, err := p.search(ctx, kw)
-			if err != nil {
-				lastErr = err
-				continue
-			}
-			anySearchOK = true
-			var ranked []neCandidate
-			if fallback {
-				ranked = neRankFallbackSongs(songs, meta, song.DurationMs)
-			} else {
-				ranked = neRankSongs(songs, meta, song.DurationMs)
-			}
-			cands = append(cands, ranked...)
-			cands = dedupeCandidates(cands)
-			if len(cands) >= 6 {
-				break
-			}
-		}
-		if len(cands) > 6 {
-			cands = cands[:6]
-		}
-		return cands
-	}
-
-	// 1) 正常标题/歌手搜索（严格匹配、过滤翻唱/伴奏/Live 等版本）
-	if len(keywords) > 0 {
-		cands := searchCandidates(keywords, q, false)
-		tracks, err := p.fetchTracks(ctx, cands)
-		if len(tracks) > 0 {
-			return tracks, nil
-		}
+	for _, sq := range qs.Queries {
+		got, err := p.search(ctx, sq.Text)
 		if err != nil {
 			lastErr = err
+			continue
 		}
+		anySearchOK = true
+		songs = append(songs, got...)
+		songs = dedupeNeSongs(songs)
 	}
-
-	// 2) 仍无结果：提取标题中被书名号/尖括号/引号包裹的名称，逐个搜索（放宽艺人/时长/版本限制）
-	if names := extractQuotedNames(q.rawTitle); len(names) > 0 {
-		var all []neCandidate
-		for _, name := range names {
-			meta := neQueryMeta{rawTitle: name, title: name, artist: q.artist}
-			songs, err := p.search(ctx, name)
-			if err != nil {
-				lastErr = err
-				continue
-			}
-			anySearchOK = true
-			all = append(all, neRankFallbackSongs(songs, meta, song.DurationMs)...)
-			all = dedupeCandidates(all)
-			if len(all) >= 8 {
-				break
-			}
+	if len(songs) == 0 {
+		if anySearchOK {
+			return nil, nil
 		}
-		if len(all) > 8 {
-			all = all[:8]
+		if lastErr != nil {
+			return nil, lastErr
 		}
-		tracks, err := p.fetchTracks(ctx, all)
-		if len(tracks) > 0 {
-			return tracks, nil
-		}
-		if err != nil {
-			lastErr = err
-		}
+		return nil, nil
 	}
-
-	// 3) 仍未找到：使用用户当时的搜索词
-	if sq := strings.TrimSpace(song.SearchQuery); sq != "" {
-		meta := neQueryMeta{rawTitle: q.rawTitle + " " + sq, title: sq}
-		songs, err := p.search(ctx, sq)
-		if err != nil {
-			lastErr = err
-		} else {
-			anySearchOK = true
-			cands := neRankFallbackSongs(songs, meta, song.DurationMs)
-			if len(cands) > 6 {
-				cands = cands[:6]
-			}
-			tracks, ferr := p.fetchTracks(ctx, cands)
-			if len(tracks) > 0 {
-				return tracks, nil
-			}
-			if ferr != nil {
-				lastErr = ferr
-			}
+	tryFetch := func(cands []neCandidate) ([]LyricTrack, error) {
+		if len(cands) > 8 {
+			cands = cands[:8]
 		}
+		if len(cands) == 0 {
+			return nil, nil
+		}
+		return p.fetchTracks(ctx, cands)
 	}
-
+	// 先走严格匹配；若没有可用歌词，再从同一批全量搜索结果中放宽匹配。
+	ranked := neRankSongs(songs, q, song.DurationMs)
+	if tracks, err := tryFetch(ranked); len(tracks) > 0 {
+		return tracks, nil
+	} else if err != nil {
+		lastErr = err
+	}
+	fallback := neRankFallbackSongs(songs, q, song.DurationMs)
+	if tracks, err := tryFetch(fallback); len(tracks) > 0 {
+		return tracks, nil
+	} else if err != nil {
+		lastErr = err
+	}
 	if anySearchOK {
 		return nil, nil
 	}

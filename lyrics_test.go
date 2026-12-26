@@ -219,3 +219,37 @@ func TestLyricCacheKeyIncludesPage(t *testing.T) {
 		t.Fatalf("cache key = %q", got)
 	}
 }
+
+func TestLyricQuerySetAllSources(t *testing.T) {
+	song := &Song{
+		Title:       "【Hi-Res无损音质】｜《发如雪》- 周杰伦 -‘你发如雪 纷飞了眼泪’",
+		Artist:      "VV音乐局",
+		DurationMs:  300000,
+		Source:      "bilibili",
+		SearchQuery: "发如雪 现场",
+		Page:        1,
+		Pages:       []MVPage{{Page: 1, Part: "P1 发如雪 周杰伦"}},
+	}
+	qs := buildLyricQuerySet(song)
+	kinds := map[string]bool{}
+	texts := map[string]bool{}
+	for _, q := range qs.Queries {
+		kinds[q.Kind] = true
+		texts[q.Text] = true
+	}
+	for _, k := range []string{"title", "title_extracted", "search_query", "page_part"} {
+		if !kinds[k] {
+			t.Fatalf("query set missing kind %s: %+v", k, qs.Queries)
+		}
+	}
+	for _, want := range []string{
+		sanitizeDisplayText(song.Title),
+		"发如雪 周杰伦",
+		"发如雪 现场",
+		"P1 发如雪 周杰伦",
+	} {
+		if !texts[want] {
+			t.Fatalf("query set missing %q: %+v", want, qs.Queries)
+		}
+	}
+}
