@@ -17,7 +17,7 @@
 - ffmpeg / ffprobe 7.x（含 libx264、aac、libass）；若位于程序同目录的 `bin/ffmpeg`、`bin/ffprobe`，程序会优先使用；否则再查找 `PATH` 中的同名命令
 - 中文字体（默认查找 Noto Sans CJK，可用 `OWK_FONT_FILE` 指定）
 
-本项目不提供、也不会提供公网 demo、在线演示或官方托管服务，也不主动分发预编译发行版，请自行构建。默认构建会关闭 cgo，生成静态 Go 可执行文件：
+本项目不提供、也不会提供公网 demo、在线演示或官方托管服务。GitHub Releases 提供由 GitHub Actions 编译的各平台静态二进制与 Android TV APK，也可以自行构建。默认构建会关闭 cgo，生成静态 Go 可执行文件：
 
 ```bash
 CGO_ENABLED=0 go build -trimpath -o owk .
@@ -27,6 +27,16 @@ make build
 ```
 
 也可以 `CGO_ENABLED=0 go run .`。
+
+### 预编译版本
+
+推送 `v*` 标签后，[GitHub Actions](.github/workflows/release.yml) 会自动运行测试、编译各平台程序并发布 GitHub Release：
+
+- 服务端静态二进制：`linux/amd64`、`linux/arm64`、`linux/armv7`、`darwin/amd64`、`darwin/arm64`、`windows/amd64`、`windows/arm64`；
+- Android TV APK：`OpenWebKTV-TV.apk`（debug 签名，可直接 sideload）；
+- `SHA256SUMS` 校验文件。
+
+发布包不包含 ffmpeg/ffprobe，运行时仍需自行安装或通过 `OWK_FFMPEG` / `OWK_FFPROBE` 指定；中文字体同样需要自备或通过 `OWK_FONT_FILE` 指定。
 
 默认启动在 `:6780`：
 
@@ -167,7 +177,7 @@ data/          运行时生成（被 .gitignore 忽略）
 
 - 源代码许可证：[GNU AGPL-3.0](LICENSE)；完整免责声明见 [DISCLAIMER.md](DISCLAIMER.md)，使用条款见 [EULA.md](EULA.md)，第三方声明见 [NOTICE](NOTICE)。
 - 页面内法律入口：`/legal`；MV 空闲页展示源码地址与运行时内容版权声明。
-- 本项目不主动分发预编译发行版，也不提供、也不会提供公网 demo、在线演示或官方托管服务；用户自行构建时，源代码许可按 AGPL-3.0 执行。
+- 本项目不提供、也不会提供公网 demo、在线演示或官方托管服务；GitHub Releases 仅分发程序编译产物，不包含第三方视频、音频或歌词内容。用户自行构建时，源代码许可按 AGPL-3.0 执行。
 - 通过 AGPL-3.0 网络交互提供源码的合规入口：https://github.com/wzmwayne/OPENwebKTV
 
 ## 说明
