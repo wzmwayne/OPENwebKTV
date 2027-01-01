@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -901,5 +902,102 @@ func TestFinalIgnoresPlaylistContext(t *testing.T) {
 	}
 	if got := m.final["ctx-test"]; got == nil || got.Rev != "rev" || got.ContextKey != "old" {
 		t.Fatalf("existing final should be reused: %+v", got)
+	}
+}
+
+func TestPlayIndexRemovesSkippedSongs(t *testing.T) {
+	core, err := NewCore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTestSongs(core)
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	core.playlist = []string{"test-01", "test-02", "test-03", "test-04"}
+	core.curIdx = 0
+	core.status = "playing"
+	core.playIndexLocked(2)
+	if len(core.playlist) != 2 || core.playlist[0] != "test-03" || core.playlist[1] != "test-04" {
+		t.Fatalf("skipped songs should be removed: %v", core.playlist)
+	}
+	if core.curIdx != 0 {
+		t.Fatalf("selected song should become first: curIdx=%d", core.curIdx)
+	}
+}
+
+func TestSearchResultsRefreshWhenComposed(t *testing.T) {
+	core, err := NewCore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTestSongs(core)
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	ctl := core.ensureCtlLocked(1, "tok")
+	path := filepath.Join(core.media.finalDir, "test-02.mp4")
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	core.media.mu.Lock()
+	core.media.final["test-02"] = &FinalState{SongID: "test-02", TrackID: "src-a-word", Status: "ready", Path: path, Rev: "rev"}
+	core.media.mu.Unlock()
+	core.markComposedIfReadyLocked("test-02")
+	if len(ctl.State.Results) == 0 || !ctl.State.Results[0].Pinned || ctl.State.Results[0].ID != "test-02" {
+		t.Fatalf("existing search results should gain pinned flag: %+v", ctl.State.Results)
+	}
+}
+
+func newTestMVClient() *wsClient {
+	return &wsClient{send: make(chan []byte, 64), closed: make(chan struct{})}
+}
+
+func TestMultiMVSyncAuthority(t *testing.T) {
+	core, err := NewCore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTestSongs(core)
+	core.mu.Lock()
+	core.playlist = []string{"test-01"}
+	core.curIdx = 0
+	core.status = "playing"
+	core.loadedSong = "test-01"
+	core.loadedURL = "/media/final/test-01.mp4"
+	core.dur = 20000
+	core.mu.Unlock()
+	c1, c2 := newTestMVClient(), newTestMVClient()
+	core.AttachMV(c1)
+	core.AttachMV(c2)
+	core.HandleMVTime(c1, 5000, 20000, true, false)
+	core.HandleMVTime(c2, 0, 20000, false, true)
+	core.mu.Lock()
+	if core.position != 5000 || core.mvLeader != c1 || core.mvBlocked {
+		core.mu.Unlock()
+		t.Fatalf("blocked MV must not reset progress: position=%d leader=%p blocked=%v", core.position, core.mvLeader, core.mvBlocked)
+	}
+	core.mu.Unlock()
+	core.HandleMVTime(c2, 0, 20000, true, false)
+	deadline := time.After(2 * time.Second)
+	found := false
+	for !found {
+		select {
+		case b := <-c2.send:
+			var m map[string]any
+			if json.Unmarshal(b, &m) == nil && m["type"] == "sync" {
+				if m["positionMs"] != float64(5000) || m["playing"] != true {
+					t.Fatalf("unexpected sync payload: %+v", m)
+				}
+				found = true
+			}
+		case <-deadline:
+			t.Fatal("no sync message sent to out-of-sync MV")
+		}
+	}
+	core.HandleMVTime(c2, 5000, 20000, true, false)
+	core.HandleMVTime(c1, 0, 20000, false, true)
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	if core.position != 5000 || core.mvLeader != c2 || core.mvBlocked {
+		t.Fatalf("leader should be replaced by playing MV without resetting progress: position=%d leader=%p blocked=%v", core.position, core.mvLeader, core.mvBlocked)
 	}
 }

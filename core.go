@@ -186,6 +186,16 @@ type persistState struct {
 	Songs         map[string]persistedSong    `json:"songs,omitempty"`
 }
 
+type mvClientState struct {
+	positionMs int64
+	playing    bool
+	blocked    bool
+	seen       bool
+	lastSyncAt time.Time
+}
+
+const mvSyncThresholdMs int64 = 1000
+
 type Core struct {
 	mu            sync.Mutex
 	cfg           Config
@@ -209,8 +219,10 @@ type Core struct {
 	legalAccepted map[int]bool
 	history       []string
 
-	ctls    map[int]*Ctl
-	mvConns map[*wsClient]struct{}
+	ctls     map[int]*Ctl
+	mvConns  map[*wsClient]struct{}
+	mvStates map[*wsClient]*mvClientState
+	mvLeader *wsClient
 
 	curIdx      int
 	status      string
@@ -251,6 +263,7 @@ func NewCore(cfg Config) (*Core, error) {
 		legalAccepted: map[int]bool{},
 		ctls:          map[int]*Ctl{},
 		mvConns:       map[*wsClient]struct{}{},
+		mvStates:      map[*wsClient]*mvClientState{},
 		curIdx:        -1,
 		status:        "idle",
 		nextCtlID:     1,
@@ -467,6 +480,27 @@ func (c *Core) markHistoryLocked(songID string) {
 		next = next[:100]
 	}
 	c.history = next
+}
+
+func (c *Core) refreshPinnedSearchResultsLocked() {
+	for _, ctl := range c.ctls {
+		if ctl == nil {
+			continue
+		}
+		ctl.State.Results = c.mergePinnedResultsLocked(ctl.State.Query, ctl.State.Results)
+	}
+}
+
+// markComposedIfReadyLocked 在本地成片真正可用时记录“点过”并刷新已打开的搜索列表。
+func (c *Core) markComposedIfReadyLocked(songID string) {
+	if !c.hasComposedCacheLocked(songID) {
+		return
+	}
+	if len(c.history) == 0 || c.history[0] != songID {
+		c.markHistoryLocked(songID)
+		c.saveLocked()
+	}
+	c.refreshPinnedSearchResultsLocked()
 }
 
 func (c *Core) hasComposedCacheLocked(songID string) bool {
@@ -752,6 +786,7 @@ func (c *Core) ensureFinalForSongLocked(song *Song) {
 	}
 	c.media.EnsureFinal(song, tid, c.composeContextForSongLocked(song.ID))
 	c.activatePreparingCurrentLocked()
+	c.markComposedIfReadyLocked(song.ID)
 }
 
 func (c *Core) activatePreparingCurrentLocked() {
@@ -801,6 +836,7 @@ func (c *Core) ensureFinalAtLocked(idx int) {
 	}
 	c.media.EnsureFinal(song, tid, c.composeContextAtLocked(idx))
 	c.activatePreparingCurrentLocked()
+	c.markComposedIfReadyLocked(song.ID)
 }
 
 // ensureSongInfoAsyncLocked 获取 B 站视频分 P 信息（每个视频只拉一次；失败 30 秒后可重试）。
@@ -1614,12 +1650,7 @@ func (c *Core) notifyMedia(songID string) {
 			}
 		}
 	}
-	if c.hasComposedCacheLocked(songID) {
-		if len(c.history) == 0 || c.history[0] != songID {
-			c.markHistoryLocked(songID)
-			c.saveLocked()
-		}
-	}
+	c.markComposedIfReadyLocked(songID)
 	c.broadcastAllLocked()
 }
 
@@ -1668,12 +1699,17 @@ func (c *Core) AttachMV(client *wsClient) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.mvConns[client] = struct{}{}
+	if c.mvStates == nil {
+		c.mvStates = map[*wsClient]*mvClientState{}
+	}
+	c.mvStates[client] = &mvClientState{}
 	c.mvConnected = true
 	if c.curIdx >= 0 && (c.status == "playing" || c.status == "paused") && c.loadedURL != "" {
 		c.sendLoadToClientLocked(client, c.position, c.status == "playing")
 	} else {
 		client.enqueue(mustJSON(map[string]any{"type": "unload"}))
 	}
+	c.mvBlocked = c.allMVBlockedLocked()
 	c.sendMVStatusToClientLocked(client)
 	c.broadcastPlayerLocked()
 }
@@ -1683,20 +1719,93 @@ func (c *Core) DetachMV(client *wsClient) {
 	defer c.mu.Unlock()
 	wasConnected := len(c.mvConns) > 0
 	delete(c.mvConns, client)
+	delete(c.mvStates, client)
+	if c.mvLeader == client {
+		c.mvLeader = nil
+	}
 	c.mvConnected = len(c.mvConns) > 0
+	if c.mvConnected && c.mvLeader == nil {
+		c.mvLeader = c.pickMVLeaderLocked()
+	}
 	if !c.mvConnected {
 		c.mvBlocked = false
+		c.mvLeader = nil
 		if wasConnected {
 			c.broadcastNoticeLocked("MV 端已离线，请检查电视/大屏端", "error")
 		}
+	} else {
+		c.mvBlocked = c.allMVBlockedLocked()
 	}
 	c.broadcastPlayerLocked()
 }
 
-func (c *Core) HandleMVTime(posMs, durMs int64, playing, blocked bool) {
+func (c *Core) mvCanLeadLocked(st *mvClientState) bool {
+	if st == nil || !st.seen || st.blocked {
+		return false
+	}
+	switch c.status {
+	case "playing":
+		return st.playing
+	case "paused":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Core) allMVBlockedLocked() bool {
+	if len(c.mvStates) == 0 {
+		return false
+	}
+	for _, st := range c.mvStates {
+		if st == nil || !st.blocked {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Core) pickMVLeaderLocked() *wsClient {
+	var best *wsClient
+	var bestDiff int64
+	for cl, st := range c.mvStates {
+		if !c.mvCanLeadLocked(st) {
+			continue
+		}
+		diff := st.positionMs - c.position
+		if diff < 0 {
+			diff = -diff
+		}
+		if best == nil || diff < bestDiff {
+			best = cl
+			bestDiff = diff
+		}
+	}
+	return best
+}
+
+func (c *Core) syncMVClientLocked(cl *wsClient, st *mvClientState) {
+	if cl == nil || st == nil {
+		return
+	}
+	if time.Since(st.lastSyncAt) < time.Second {
+		return
+	}
+	st.lastSyncAt = time.Now()
+	cl.enqueue(mustJSON(map[string]any{
+		"type":       "sync",
+		"positionMs": c.position,
+		"playing":    c.status == "playing",
+	}))
+}
+
+// HandleMVTime 只把当前主 MV 的进度作为服务端权威进度；
+// 被浏览器拦截或处于等待状态的 MV 不会把进度拉回 0，其余 MV 会被同步纠正。
+func (c *Core) HandleMVTime(client *wsClient, posMs, durMs int64, playing, blocked bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.curIdx < 0 || (c.status != "playing" && c.status != "paused") {
+	st := c.mvStates[client]
+	if st == nil {
 		return
 	}
 	if posMs < 0 {
@@ -1705,12 +1814,50 @@ func (c *Core) HandleMVTime(posMs, durMs int64, playing, blocked bool) {
 	if c.dur > 0 && posMs > c.dur {
 		posMs = c.dur
 	}
-	if posMs == c.position && blocked == c.mvBlocked {
+	st.positionMs = posMs
+	st.playing = playing
+	st.blocked = blocked
+	st.seen = true
+	if c.curIdx < 0 || (c.status != "playing" && c.status != "paused") {
+		c.mvBlocked = c.allMVBlockedLocked()
+		c.broadcastPlayerLocked()
 		return
 	}
-	c.position = posMs
-	c.mvBlocked = blocked
-	c.broadcastPlayerLocked()
+	oldPos, oldBlocked := c.position, c.mvBlocked
+	if c.mvLeader != nil && !c.mvCanLeadLocked(c.mvStates[c.mvLeader]) {
+		c.mvLeader = nil
+	}
+	if c.mvLeader == nil {
+		c.mvLeader = c.pickMVLeaderLocked()
+	}
+	if c.mvLeader == client {
+		if !blocked && (c.status == "paused" || playing) {
+			diff := posMs - c.position
+			if diff < 0 {
+				diff = -diff
+			}
+			if c.position > 0 && diff > mvSyncThresholdMs {
+				c.syncMVClientLocked(client, st)
+			} else if posMs != c.position {
+				c.position = posMs
+			}
+		}
+		if blocked || (c.status == "playing" && !playing) {
+			c.mvLeader = c.pickMVLeaderLocked()
+		}
+	} else if c.mvLeader != nil && !blocked && (c.status == "paused" || playing) {
+		diff := posMs - c.position
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > mvSyncThresholdMs {
+			c.syncMVClientLocked(client, st)
+		}
+	}
+	c.mvBlocked = c.allMVBlockedLocked()
+	if c.position != oldPos || c.mvBlocked != oldBlocked {
+		c.broadcastPlayerLocked()
+	}
 }
 
 func (c *Core) HandleMVEnded() {
@@ -1950,28 +2097,41 @@ func (c *Core) handleRefreshLyricsLocked(ctl *Ctl, songID string) {
 	c.sendNoticeLocked(ctl, "正在刷新歌词…", "info")
 }
 
-// playIndexLocked 切换到指定歌曲：若已有当前歌且不是同一首，先按“切歌”移除当前歌。
+// playIndexLocked 切换到指定歌曲：当前歌曲以及被跳过的前置歌曲一起移除，
+// 使新选中的歌曲成为队列第一首。
 func (c *Core) playIndexLocked(idx int) {
 	if idx < 0 || idx >= len(c.playlist) {
 		return
 	}
-	if c.curIdx < 0 || idx == c.curIdx {
+	if idx == c.curIdx {
 		c.selectIndexLocked(idx)
 		return
 	}
 	old := c.curIdx
-	removedID := c.playlist[old]
-	c.playlist = append(c.playlist[:old], c.playlist[old+1:]...)
-	if c.media != nil {
-		c.media.CancelFinalIfComposing(removedID)
+	cancelIDs := make([]string, 0, idx+1)
+	for i := 0; i < idx; i++ {
+		cancelIDs = append(cancelIDs, c.playlist[i])
 	}
-	if idx > old {
-		idx--
+	if old > idx {
+		cancelIDs = append(cancelIDs, c.playlist[old])
+	}
+	next := make([]string, 0, len(c.playlist)-idx)
+	for i := idx; i < len(c.playlist); i++ {
+		if i == old {
+			continue
+		}
+		next = append(next, c.playlist[i])
+	}
+	c.playlist = next
+	if c.media != nil {
+		for _, id := range cancelIDs {
+			c.media.CancelFinalIfComposing(id)
+		}
 	}
 	c.curIdx = -1
 	c.saveLocked()
 	c.ensureTopLocked()
-	c.selectIndexLocked(idx)
+	c.selectIndexLocked(0)
 	c.broadcastAllLocked()
 }
 

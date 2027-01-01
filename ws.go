@@ -118,7 +118,7 @@ func (s *Server) handleMVWS(w http.ResponseWriter, r *http.Request) {
 			}
 			switch m.Type {
 			case "time":
-				s.core.HandleMVTime(m.PositionMs, m.DurationMs, m.Playing, m.Blocked)
+				s.core.HandleMVTime(client, m.PositionMs, m.DurationMs, m.Playing, m.Blocked)
 			case "ended":
 				s.core.HandleMVEnded()
 			case "error":

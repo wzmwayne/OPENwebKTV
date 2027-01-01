@@ -402,6 +402,11 @@
       case 'seek':
         seekTo(Number(msg.positionMs) || 0);
         break;
+      case 'sync':
+        wantPlaying = !!msg.playing;
+        seekTo(Number(msg.positionMs) || 0);
+        sendTime(true);
+        break;
       case 'unload':
         stopVideo();
         break;
