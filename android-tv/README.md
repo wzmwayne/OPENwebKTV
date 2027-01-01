@@ -1,5 +1,7 @@
 # OPENwebKTV TV（Android TV）
 
+可从 [GitHub Releases](https://github.com/wzmwayne/OPENwebKTV/releases/latest) 下载预编译的 `OpenWebKTV-TV.apk`。
+
 一个极简 Android TV 客户端：扫描局域网中的 OPENwebKTV 服务端，列表展示后按遥控器 OK 键通过 WebView 打开该服务端的 MV 端。
 
 ## 功能

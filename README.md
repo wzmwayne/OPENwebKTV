@@ -30,7 +30,7 @@ make build
 
 ### 预编译版本
 
-推送 `v*` 标签后，[GitHub Actions](.github/workflows/release.yml) 会自动运行测试、编译各平台程序并发布 GitHub Release：
+推送 `v*` 标签后，[GitHub Actions](.github/workflows/release.yml) 会自动运行测试、编译各平台程序并发布 [GitHub Release](https://github.com/wzmwayne/OPENwebKTV/releases/latest)：
 
 - 服务端静态二进制：`linux/amd64`、`linux/arm64`、`linux/armv7`、`darwin/amd64`、`darwin/arm64`、`windows/amd64`、`windows/arm64`；
 - Android TV APK：`OpenWebKTV-TV.apk`（debug 签名，可直接 sideload）；
@@ -45,6 +45,79 @@ make build
 - 健康检查：`/healthz`
 
 两个前端页面、法律页面与 noll-ui 样式通过 `go:embed` 嵌入二进制；Go 程序默认关闭 cgo 静态构建；片头由 MV 页面按歌曲与当前播放列表用 HTML/CSS 绘制，不再由 ffmpeg 生成或烧录；片尾已取消。
+
+### 快速部署（Release 二进制）
+
+1. 从 [Releases](https://github.com/wzmwayne/OPENwebKTV/releases/latest) 下载对应平台的单个可执行文件，并赋予执行权限。例如 Linux x86_64：
+
+```bash
+curl -LO https://github.com/wzmwayne/OPENwebKTV/releases/latest/download/owk-linux-amd64
+chmod +x owk-linux-amd64
+mv owk-linux-amd64 owk
+```
+
+同一 Release 还提供 `owk-linux-arm64`、`owk-linux-armv7`、`owk-darwin-amd64`、`owk-darwin-arm64`、`owk-windows-amd64.exe`、`owk-windows-arm64.exe`、`OpenWebKTV-TV.apk` 与 `SHA256SUMS`。校验示例：
+
+```bash
+curl -LO https://github.com/wzmwayne/OPENwebKTV/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+2. 准备运行依赖（发布包不包含）：
+
+- `ffmpeg` / `ffprobe` 7.x，含 libx264、aac、libass。可安装系统版本，也可把二进制放到程序同目录的 `bin/ffmpeg`、`bin/ffprobe`（Windows 为 `bin\ffmpeg.exe`、`bin\ffprobe.exe`）；显式设置 `OWK_FFMPEG` / `OWK_FFPROBE` 后优先使用环境变量；
+- 中文字体。Debian/Ubuntu 可执行 `sudo apt install fonts-noto-cjk`；默认查找 Noto Sans CJK，也可用 `OWK_FONT_FILE` 指定字体文件；
+- 服务器需要能访问 B 站、网易云、LRCLIB、酷狗等外部接口，用于搜索、下载 MV 和获取歌词。
+
+3. 在程序所在目录启动服务端。`OWK_PUBLIC_URL` 必须是手机和电视能够访问到的服务器局域网地址：
+
+```bash
+OWK_PUBLIC_URL=http://192.168.1.10:6780 ./owk
+```
+
+- 默认监听 `:6780`，数据写入当前目录的 `data/`；
+- 修改端口时同时修改 `OWK_ADDR` 和 `OWK_PUBLIC_URL`，例如 `OWK_ADDR=:8080 OWK_PUBLIC_URL=http://192.168.1.10:8080 ./owk`；
+- 防火墙/路由器需要允许局域网设备访问该 TCP 端口；服务端无鉴权，只建议在局域网使用，不要直接暴露到公网；
+- 如从其他目录启动可执行文件，请用 `OWK_FFMPEG` / `OWK_FFPROBE` 指定 ffmpeg 路径，或用 `OWK_DATA` 指定数据目录。
+
+需要后台运行时可用 systemd（用户、路径和 IP 按实际修改）：
+
+```ini
+[Unit]
+Description=OPENwebKTV
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=openwebktv
+WorkingDirectory=/opt/openwebktv
+Environment=OWK_PUBLIC_URL=http://192.168.1.10:6780
+ExecStart=/opt/openwebktv/owk
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+### 使用
+
+1. **电视/MV 端**：在电视浏览器打开 `http://<服务器IP>:6780/mv/`，或安装 Release 中的 Android TV APK：
+
+   ```bash
+   adb install -r OpenWebKTV-TV.apk
+   ```
+
+   APK 会自动扫描同一 `/24` 局域网内默认端口 `6780` 的服务端；选中服务端后按遥控器 OK 打开该服务的 `/mv/`。客户端只扫描默认端口。
+2. **手机控制端**：手机与服务器连接同一局域网，打开 `http://<服务器IP>:6780/mobile/`，或扫描 MV 空闲页/片头上的二维码。首次使用需要勾选同意 EULA 与免责声明；每个手机浏览器（每个 Cookie 编号）分别同意。
+3. **点歌**：在手机搜索、打开歌曲，确认歌词来源/偏移后加入播放列表。搜索、MV 下载、歌词获取和合成均由服务端完成；合成并发为 1，前 3 首会自动预处理。
+4. **播放**：TV 端先显示 HTML 片头（默认 10 秒，`OWK_INTRO_SEC` 可调），结束后播放 MV；手机控制端可播放/暂停、切歌和 seek。若浏览器拦截自动播放，在 TV 上按回车/OK/方向键或点击屏幕。
+5. 前端法律页面为 `/legal`；Android TV 应用说明见 [android-tv/README.md](android-tv/README.md)。
+
+三个页面入口：
+
+- MV 端：`http://<服务器IP>:6780/mv/`
+- 控制端：`http://<服务器IP>:6780/mobile/`
+- 健康检查：`http://<服务器IP>:6780/healthz`
 
 ### 环境变量
 
