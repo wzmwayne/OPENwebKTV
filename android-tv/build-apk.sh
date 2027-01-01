@@ -9,7 +9,14 @@ BUILD_TOOLS="${BUILD_TOOLS:-$SDK/build-tools/34.0.0}"
 PLATFORM_JAR="${ANDROID_JAR:-$SDK/platforms/android-34/android.jar}"
 AAPT2="$BUILD_TOOLS/aapt2"
 D8="$BUILD_TOOLS/d8"
-R8_JAR="${R8_JAR:-$SDK/cmdline-tools/latest/lib/r8.jar}"
+R8_JAR="${R8_JAR:-}"
+if [ -z "$R8_JAR" ]; then
+  if [ -f "$SDK/cmdline-tools/latest/lib/r8.jar" ]; then
+    R8_JAR="$SDK/cmdline-tools/latest/lib/r8.jar"
+  else
+    R8_JAR="$(find "$SDK/cmdline-tools" -type f -path "*/lib/r8.jar" 2>/dev/null | sort -V | tail -1)"
+  fi
+fi
 ZIPALIGN="$BUILD_TOOLS/zipalign"
 APKSIGNER="$BUILD_TOOLS/apksigner"
 APK="$DIST/OpenWebKTV-TV.apk"
